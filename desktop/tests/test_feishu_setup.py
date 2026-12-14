@@ -76,9 +76,8 @@ class FlowTests(unittest.TestCase):
         result=Feishu(identity).execute('feishu.search',{'query':'周报'})
         self.assertIn('real',result['data']);self.assertNotIn('secret',result['data']);self.assertTrue(all(c.kwargs['config_dir']==str(self.config) for c in execute.call_args_list))
     def test_install_path_is_private(self):
-        # No real npm or external network in unit tests.
-        from unittest.mock import call
-        with patch.object(s,'cli_prefix',side_effect=BrainError('missing')),patch.object(s,'config_path',return_value=Path(self.temp.name)/'desktop.json'),patch.object(s,'npm_prefix',return_value=['node','npm-cli.js']),patch.object(s,'run_process',return_value=(0,b'',b'')) as proc,patch.object(s,'package_prefix',return_value=['private-cli']):
+        # Exercise the non-Windows npm fallback without running external commands.
+        with patch.object(s,'is_windows',return_value=False),patch.object(s,'cli_prefix',side_effect=BrainError('missing')),patch.object(s,'config_path',return_value=Path(self.temp.name)/'desktop.json'),patch.object(s,'npm_prefix',return_value=['node','npm-cli.js']),patch.object(s,'run_process',return_value=(0,b'',b'')) as proc,patch.object(s,'package_prefix',return_value=['private-cli']):
             self.assertEqual(s.ensure_cli(self.config,self.cancel,self.progress),['private-cli'])
         argv=proc.call_args_list[0].args[0];self.assertIn('--prefix',argv);self.assertIn(s.PACKAGE,argv);self.assertNotIn('-g',argv)
 

@@ -21,7 +21,11 @@ class RuntimeTests(unittest.TestCase):
         name=r.runtime_name('x64')
         with zipfile.ZipFile(path,'w') as z:
             z.writestr(name+'/node.exe',b'fake node');z.writestr(name+'/node_modules/npm/bin/npm-cli.js',b'fake npm')
-            if extra:z.writestr(extra,b'bad')
+            if extra:z.writestr(extra.replace('\\','/'),b'bad')
+        if extra and '\\' in extra:
+            # ZipInfo normalizes backslashes on Windows. Preserve the raw ZIP name.
+            archive=path.read_bytes()
+            path.write_bytes(archive.replace(extra.replace('\\','/').encode(),extra.encode()))
     def fake_fetch(self,url,path,expected,cancel,progress):
         self.assertTrue(url.startswith('https://nodejs.org/dist/'));self.assertEqual(expected,r.NODE_HASHES['x64']);self.make_archive(path)
     def test_no_system_node_install_and_reuse(self):
@@ -43,8 +47,9 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(f.call_count,2)
     def test_zip_traversal_rejected(self):
         for name in ['../escape.exe',r.runtime_name('x64')+'/../bad.exe',r.runtime_name('x64')+'/evil:stream',r.runtime_name('x64')+'\\evil.exe']:
-            archive=self.base/'bad.zip';self.make_archive(archive,name)
-            with self.assertRaises(BrainError):r._unpack(archive,self.base/'staging',r.runtime_name('x64'),self.cancel)
+            with self.subTest(name=name):
+                archive=self.base/'bad.zip';self.make_archive(archive,name)
+                with self.assertRaises(BrainError):r._unpack(archive,self.base/'staging',r.runtime_name('x64'),self.cancel)
         self.assertFalse((self.base/'escape.exe').exists())
     def test_cancel_does_not_publish_partial_runtime(self):
         def fetch(*args):self.fake_fetch(*args);self.cancel.set()
