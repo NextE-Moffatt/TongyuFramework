@@ -61,7 +61,11 @@ def discover(root):
                     seen+=1
                     if excluded(e.name):counts['excluded']+=1;continue
                     try:
-                        st=e.stat(follow_symlinks=False);attributes=getattr(st,'st_file_attributes',0)
+                        st=e.stat(follow_symlinks=False)
+                        # Windows DirEntry.stat does not populate the link count.
+                        if os.name=='nt' and stat.S_ISREG(st.st_mode):
+                            st=os.lstat(e.path)
+                        attributes=getattr(st,'st_file_attributes',0)
                         if stat.S_ISLNK(st.st_mode) or attributes&0x402:counts['link_or_hidden']+=1;continue
                         rel=Path(e.path).relative_to(root).as_posix();relative_path(rel)
                         if stat.S_ISDIR(st.st_mode):

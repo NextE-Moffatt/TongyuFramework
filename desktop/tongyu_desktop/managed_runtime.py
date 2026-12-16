@@ -112,7 +112,7 @@ def _unpack(archive, staging, name, cancel):
         for item in items:
             _cancelled(cancel)
             rel=PurePosixPath(item.filename)
-            if (not rel.parts or rel.parts[0]!=name or rel.is_absolute() or '\\' in item.filename or
+            if (not rel.parts or rel.parts[0]!=name or rel.is_absolute() or '\\' in item.orig_filename or
                 any(p in ('','.','..') or ':' in p or p.endswith(('.', ' ')) for p in rel.parts) or
                 stat.S_ISLNK(item.external_attr >> 16)):
                 raise BrainError('运行时压缩包包含不安全路径。')

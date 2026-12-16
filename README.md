@@ -291,6 +291,24 @@ git diff
 
 建议首轮 10 个工作日：第 1–2 天安装及冻结接口，第 3–6 天独立开发，第 7–8 天模块测试，第 9–10 天合并和联合验收。最终任务：新用户调用科研专家团，读取授权工作区 CSV、分析并保存报告、展示实际执行过程、导出自己的 JSONL 轨迹。
 
+### 7.1 Windows 桌面端打包
+
+在 Windows 上安装 Inno Setup 7，并准备 x64 桌面 Python 环境（默认使用 `desktop\.venv`）。在仓库根目录打开 PowerShell，执行以下命令。
+
+```powershell
+.\build_desktop.ps1
+```
+
+脚本会安装所需的 Python 打包依赖，再调用 PyInstaller 和 Inno Setup。默认输出路径为 `desktop\dist\installer\TongyuDesktop-0.6.0-RC5-x64-Setup.exe`。默认生成无签名安装包，本地打包和测试无需证书。首次安装打包依赖时需要能访问配置的 Python 包源。
+
+交付时可指定安装包版本和客户端默认连接的 Brain HTTPS 地址。请将示例地址换成交付环境的实际地址。
+
+```powershell
+.\build_desktop.ps1 -Version 0.6.0-RC5 -BrainUrl 'https://brain.example.com'
+```
+
+如果脚本未找到 Inno Setup，可通过 `-InnoSetupCompiler` 指定 `ISCC.exe` 的完整路径。
+
 ## 8. 公共接口约定（当前基线）
 
 | API | 方法 | 作用 |
