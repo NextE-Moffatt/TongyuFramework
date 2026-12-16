@@ -1,0 +1,752 @@
+{
+  "document_version": "v2.3 (2026-12-06)",
+  "live_schema_checked_at": "2026-12-11T04:32:50.783531+00:00",
+  "tables": {
+    "gold.ds_test_samples_v1": [
+      {
+        "name": "sample_id",
+        "type": "varchar"
+      },
+      {
+        "name": "session_id",
+        "type": "varchar"
+      },
+      {
+        "name": "trace_id",
+        "type": "varchar"
+      },
+      {
+        "name": "split",
+        "type": "varchar"
+      },
+      {
+        "name": "tools",
+        "type": "varchar"
+      },
+      {
+        "name": "messages",
+        "type": "varchar"
+      },
+      {
+        "name": "steps",
+        "type": "varchar"
+      },
+      {
+        "name": "loss_scope",
+        "type": "varchar"
+      },
+      {
+        "name": "quality_score",
+        "type": "double"
+      },
+      {
+        "name": "sample_weight",
+        "type": "double"
+      },
+      {
+        "name": "preference_pair_ref",
+        "type": "varchar"
+      },
+      {
+        "name": "lineage",
+        "type": "varchar"
+      },
+      {
+        "name": "frozen_snapshot_id",
+        "type": "varchar"
+      },
+      {
+        "name": "reasoning_policy_version",
+        "type": "varchar"
+      },
+      {
+        "name": "reasoning_content",
+        "type": "varchar"
+      },
+      {
+        "name": "reasoning_scope",
+        "type": "varchar"
+      },
+      {
+        "name": "reasoning_source",
+        "type": "varchar"
+      },
+      {
+        "name": "reasoning_effort",
+        "type": "varchar"
+      },
+      {
+        "name": "reasoning_ref",
+        "type": "varchar"
+      },
+      {
+        "name": "implicit_negative_flag",
+        "type": "varchar"
+      },
+      {
+        "name": "implicit_negative_type",
+        "type": "varchar"
+      },
+      {
+        "name": "assigned_day",
+        "type": "date"
+      }
+    ],
+    "gold.ds_train_samples_v1": [
+      {
+        "name": "sample_id",
+        "type": "varchar"
+      },
+      {
+        "name": "session_id",
+        "type": "varchar"
+      },
+      {
+        "name": "trace_id",
+        "type": "varchar"
+      },
+      {
+        "name": "split",
+        "type": "varchar"
+      },
+      {
+        "name": "tools",
+        "type": "varchar"
+      },
+      {
+        "name": "messages",
+        "type": "varchar"
+      },
+      {
+        "name": "steps",
+        "type": "varchar"
+      },
+      {
+        "name": "loss_scope",
+        "type": "varchar"
+      },
+      {
+        "name": "quality_score",
+        "type": "double"
+      },
+      {
+        "name": "sample_weight",
+        "type": "double"
+      },
+      {
+        "name": "preference_pair_ref",
+        "type": "varchar"
+      },
+      {
+        "name": "lineage",
+        "type": "varchar"
+      },
+      {
+        "name": "frozen_snapshot_id",
+        "type": "varchar"
+      },
+      {
+        "name": "reasoning_policy_version",
+        "type": "varchar"
+      },
+      {
+        "name": "reasoning_content",
+        "type": "varchar"
+      },
+      {
+        "name": "reasoning_scope",
+        "type": "varchar"
+      },
+      {
+        "name": "reasoning_source",
+        "type": "varchar"
+      },
+      {
+        "name": "reasoning_effort",
+        "type": "varchar"
+      },
+      {
+        "name": "reasoning_ref",
+        "type": "varchar"
+      },
+      {
+        "name": "implicit_negative_flag",
+        "type": "varchar"
+      },
+      {
+        "name": "implicit_negative_type",
+        "type": "varchar"
+      },
+      {
+        "name": "assigned_day",
+        "type": "date"
+      }
+    ],
+    "ops.ds_feedback_cases_v1": [
+      {
+        "name": "case_id",
+        "type": "varchar"
+      },
+      {
+        "name": "trace_id",
+        "type": "varchar"
+      },
+      {
+        "name": "session_id",
+        "type": "varchar"
+      },
+      {
+        "name": "detected_by",
+        "type": "varchar"
+      },
+      {
+        "name": "defect_code",
+        "type": "varchar"
+      },
+      {
+        "name": "severity",
+        "type": "varchar"
+      },
+      {
+        "name": "raw_ref",
+        "type": "varchar"
+      },
+      {
+        "name": "judge_score",
+        "type": "double"
+      },
+      {
+        "name": "human_review",
+        "type": "varchar"
+      },
+      {
+        "name": "chosen_ref",
+        "type": "varchar"
+      },
+      {
+        "name": "rejected_ref",
+        "type": "varchar"
+      },
+      {
+        "name": "promoted_to_eval",
+        "type": "boolean"
+      },
+      {
+        "name": "promoted_at",
+        "type": "timestamp(6) with time zone"
+      },
+      {
+        "name": "event_type",
+        "type": "varchar"
+      },
+      {
+        "name": "event_time",
+        "type": "timestamp(6) with time zone"
+      },
+      {
+        "name": "edit_payload_ref",
+        "type": "varchar"
+      },
+      {
+        "name": "feedback_status",
+        "type": "varchar"
+      },
+      {
+        "name": "assigned_day",
+        "type": "date"
+      }
+    ],
+    "ops.ds_run_facts_v1": [
+      {
+        "name": "assigned_day",
+        "type": "date"
+      },
+      {
+        "name": "time_bucket",
+        "type": "varchar"
+      },
+      {
+        "name": "agent_id",
+        "type": "varchar"
+      },
+      {
+        "name": "agent_version",
+        "type": "varchar"
+      },
+      {
+        "name": "model",
+        "type": "varchar"
+      },
+      {
+        "name": "model_family",
+        "type": "varchar"
+      },
+      {
+        "name": "provider",
+        "type": "varchar"
+      },
+      {
+        "name": "channel",
+        "type": "varchar"
+      },
+      {
+        "name": "credential_key",
+        "type": "varchar"
+      },
+      {
+        "name": "tool_name",
+        "type": "varchar"
+      },
+      {
+        "name": "status_class",
+        "type": "varchar"
+      },
+      {
+        "name": "len_bucket",
+        "type": "varchar"
+      },
+      {
+        "name": "user_cohort",
+        "type": "varchar"
+      },
+      {
+        "name": "snapshot_hash",
+        "type": "varchar"
+      },
+      {
+        "name": "release_channel",
+        "type": "varchar"
+      },
+      {
+        "name": "reasoning_effort",
+        "type": "varchar"
+      },
+      {
+        "name": "score_channel",
+        "type": "varchar"
+      },
+      {
+        "name": "team_id",
+        "type": "varchar"
+      },
+      {
+        "name": "team_name",
+        "type": "varchar"
+      },
+      {
+        "name": "event_count",
+        "type": "bigint"
+      },
+      {
+        "name": "in_tokens",
+        "type": "bigint"
+      },
+      {
+        "name": "out_tokens",
+        "type": "bigint"
+      },
+      {
+        "name": "cache_read_tokens",
+        "type": "bigint"
+      },
+      {
+        "name": "cache_creation_tokens",
+        "type": "bigint"
+      },
+      {
+        "name": "latency_ms",
+        "type": "double"
+      },
+      {
+        "name": "p50_latency_ms",
+        "type": "double"
+      },
+      {
+        "name": "p90_latency_ms",
+        "type": "double"
+      },
+      {
+        "name": "p99_latency_ms",
+        "type": "double"
+      },
+      {
+        "name": "tool_call_count",
+        "type": "bigint"
+      },
+      {
+        "name": "tool_fail_count",
+        "type": "bigint"
+      },
+      {
+        "name": "error_type",
+        "type": "varchar"
+      },
+      {
+        "name": "cache_hit_rate",
+        "type": "double"
+      },
+      {
+        "name": "judge_score",
+        "type": "double"
+      },
+      {
+        "name": "success_flag",
+        "type": "boolean"
+      },
+      {
+        "name": "completion_rate",
+        "type": "double"
+      },
+      {
+        "name": "internal_vision_ratio",
+        "type": "double"
+      },
+      {
+        "name": "reasoning_ratio",
+        "type": "double"
+      },
+      {
+        "name": "no_payload_count",
+        "type": "bigint"
+      },
+      {
+        "name": "cost_usd",
+        "type": "double"
+      },
+      {
+        "name": "billed_amount",
+        "type": "double"
+      },
+      {
+        "name": "billed_at",
+        "type": "timestamp(6) with time zone"
+      },
+      {
+        "name": "pricing_snapshot_id",
+        "type": "varchar"
+      },
+      {
+        "name": "cost_calc_status",
+        "type": "varchar"
+      },
+      {
+        "name": "finish_reason",
+        "type": "varchar"
+      },
+      {
+        "name": "success_rule_version",
+        "type": "varchar"
+      },
+      {
+        "name": "implicit_negative_flag",
+        "type": "boolean"
+      },
+      {
+        "name": "implicit_negative_type",
+        "type": "varchar"
+      },
+      {
+        "name": "cost_units",
+        "type": "bigint"
+      },
+      {
+        "name": "cost_granularity",
+        "type": "varchar"
+      }
+    ],
+    "ops.ds_run_metrics_v1": [
+      {
+        "name": "batch_id",
+        "type": "varchar"
+      },
+      {
+        "name": "snapshot_as_of",
+        "type": "timestamp(6) with time zone"
+      },
+      {
+        "name": "assigned_day",
+        "type": "date"
+      },
+      {
+        "name": "covered",
+        "type": "bigint"
+      },
+      {
+        "name": "lag",
+        "type": "bigint"
+      },
+      {
+        "name": "no_ts",
+        "type": "bigint"
+      },
+      {
+        "name": "ops_null",
+        "type": "bigint"
+      },
+      {
+        "name": "event_count",
+        "type": "bigint"
+      },
+      {
+        "name": "total_tokens",
+        "type": "bigint"
+      },
+      {
+        "name": "avg_latency_ms",
+        "type": "double"
+      },
+      {
+        "name": "total_credits",
+        "type": "bigint"
+      },
+      {
+        "name": "priced_rows",
+        "type": "bigint"
+      },
+      {
+        "name": "team_named_rows",
+        "type": "bigint"
+      },
+      {
+        "name": "four_quantity_status",
+        "type": "varchar"
+      }
+    ],
+    "eval.ds_eval_cases_v1": [
+      {
+        "name": "eval_unit_id",
+        "type": "varchar"
+      },
+      {
+        "name": "task_spec_ref",
+        "type": "varchar"
+      },
+      {
+        "name": "reference_answer",
+        "type": "varchar"
+      },
+      {
+        "name": "expected_tool_call_sequence",
+        "type": "varchar"
+      },
+      {
+        "name": "rubric_version",
+        "type": "varchar"
+      },
+      {
+        "name": "suite_id",
+        "type": "varchar"
+      },
+      {
+        "name": "suite_version",
+        "type": "varchar"
+      },
+      {
+        "name": "trace_id",
+        "type": "varchar"
+      },
+      {
+        "name": "session_id",
+        "type": "varchar"
+      },
+      {
+        "name": "input_envelope",
+        "type": "varchar"
+      },
+      {
+        "name": "evidence_scope",
+        "type": "varchar"
+      },
+      {
+        "name": "stage_boundaries",
+        "type": "varchar"
+      },
+      {
+        "name": "stratum_id",
+        "type": "varchar"
+      },
+      {
+        "name": "paired_negatives",
+        "type": "varchar"
+      },
+      {
+        "name": "anchor_set_digest",
+        "type": "varchar"
+      },
+      {
+        "name": "frozen_snapshot_id",
+        "type": "varchar"
+      },
+      {
+        "name": "judge_policy_version",
+        "type": "varchar"
+      },
+      {
+        "name": "golden_metrics",
+        "type": "varchar"
+      },
+      {
+        "name": "sample_payload",
+        "type": "varchar"
+      },
+      {
+        "name": "source_split",
+        "type": "varchar"
+      },
+      {
+        "name": "decontamination_digest",
+        "type": "varchar"
+      },
+      {
+        "name": "decontamination_method",
+        "type": "varchar"
+      },
+      {
+        "name": "overlap_check_passed",
+        "type": "boolean"
+      },
+      {
+        "name": "reserved_final",
+        "type": "boolean"
+      },
+      {
+        "name": "source_job_id",
+        "type": "varchar"
+      },
+      {
+        "name": "spec_source",
+        "type": "varchar"
+      },
+      {
+        "name": "reference_answer_status",
+        "type": "varchar"
+      },
+      {
+        "name": "assigned_day",
+        "type": "date"
+      }
+    ],
+    "eval.ds_judge_scores_v1": [
+      {
+        "name": "score_id",
+        "type": "varchar"
+      },
+      {
+        "name": "eval_unit_id",
+        "type": "varchar"
+      },
+      {
+        "name": "target_sample_id",
+        "type": "varchar"
+      },
+      {
+        "name": "score_channel",
+        "type": "varchar"
+      },
+      {
+        "name": "score_level",
+        "type": "varchar"
+      },
+      {
+        "name": "step_index",
+        "type": "integer"
+      },
+      {
+        "name": "dimension",
+        "type": "varchar"
+      },
+      {
+        "name": "score_raw",
+        "type": "double"
+      },
+      {
+        "name": "score_norm",
+        "type": "double"
+      },
+      {
+        "name": "passed",
+        "type": "boolean"
+      },
+      {
+        "name": "explanation",
+        "type": "varchar"
+      },
+      {
+        "name": "rubric_version",
+        "type": "varchar"
+      },
+      {
+        "name": "judge_policy_version",
+        "type": "varchar"
+      },
+      {
+        "name": "judge_model_id",
+        "type": "varchar"
+      },
+      {
+        "name": "judge_model_family",
+        "type": "varchar"
+      },
+      {
+        "name": "judge_prompt_version",
+        "type": "varchar"
+      },
+      {
+        "name": "position_swap",
+        "type": "boolean"
+      },
+      {
+        "name": "confidence",
+        "type": "double"
+      },
+      {
+        "name": "sampled",
+        "type": "boolean"
+      },
+      {
+        "name": "latency_ms",
+        "type": "double"
+      },
+      {
+        "name": "cost_usd",
+        "type": "double"
+      },
+      {
+        "name": "human_audit",
+        "type": "varchar"
+      },
+      {
+        "name": "idem_key",
+        "type": "varchar"
+      },
+      {
+        "name": "scored_at",
+        "type": "timestamp(6) with time zone"
+      },
+      {
+        "name": "score_origin",
+        "type": "varchar"
+      },
+      {
+        "name": "source_task_id",
+        "type": "varchar"
+      },
+      {
+        "name": "check_detail",
+        "type": "varchar"
+      },
+      {
+        "name": "source_snapshot_id",
+        "type": "varchar"
+      },
+      {
+        "name": "score_status",
+        "type": "varchar"
+      },
+      {
+        "name": "assigned_day",
+        "type": "date"
+      }
+    ]
+  }
+}
