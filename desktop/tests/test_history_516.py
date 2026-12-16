@@ -11,7 +11,7 @@ import httpx
 from tongyu_desktop.api import BrainAPI, BrainError
 from tongyu_desktop.history_state import RecentHistory, title_for
 from tongyu_desktop.workspace import WorkspaceStore
-from tongyu_desktop.workflow import ACTIVE, TERMINAL, Workflow
+from tongyu_desktop.workflow import ACTIVE, TERMINAL, SUSPENDED, Workflow
 
 S='a'*32;T='b'*32;O='c'*32
 
@@ -70,8 +70,8 @@ class HistoryTests(unittest.TestCase):
 
 class WindowTests(unittest.TestCase):
     def setUp(self):
-        self.ns=methods('app.py','Window',{'on_result','remember_task','query_task','poll_task','open_history','select_composer_connector','connector_action'}, {'ACTIVE':ACTIVE,'TERMINAL':TERMINAL,'Workflow':Workflow,'BrainError':BrainError,'ConnectionErrorSafe':RuntimeError})
-        w=SimpleNamespace(logged_in=True,busy=True,poll_inflight=True,_leaving=False,_monitor_id=T,_task_generation=3,task_active=True,task_id=O,
+        self.ns=methods('app.py','Window',{'on_result','remember_task','query_task','poll_task','open_history','select_composer_connector','connector_action'}, {'ACTIVE':ACTIVE,'TERMINAL':TERMINAL,'SUSPENDED':SUSPENDED,'Workflow':Workflow,'BrainError':BrainError,'ConnectionErrorSafe':RuntimeError})
+        w=SimpleNamespace(logged_in=True,busy=True,poll_inflight=True,_leaving=False,_monitor_id=T,_task_generation=3,task_active=True,task_id=O,_auth_required681=False,_readonly_monitor681=None,
             recent_state=RecentHistory(),task_timer=Mock(),workspace=Mock(),project_tools=Mock(),render_task=Mock(),repaint_recent=Mock(),statusBar=Mock(),set_busy=Mock())
         w.recent_state.upsert_task({'id':T,'status':'running'},source='feishu',title='search');w.remember_task=lambda task:self.ns['remember_task'](w,task)
         self.w=w

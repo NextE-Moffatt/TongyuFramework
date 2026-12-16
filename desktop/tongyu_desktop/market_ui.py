@@ -7,6 +7,7 @@ from PySide6.QtCore import Qt,QSize
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (QWidget,QFrame,QLabel,QPushButton,QHBoxLayout,QVBoxLayout,QGridLayout,QScrollArea,QSizePolicy,QLineEdit,QComboBox,QDialog,QListWidget,QListWidgetItem,QMessageBox)
 from .market_art import HERO_ART
+from .ui_perf682 import responsive_columns
 
 PALETTE={'科研学习':('#e5eefc','#496db4','research'),'技术工程':('#e4f3ea','#28876a','code'),'文档处理':('#f2eafa','#8661ad','edit'),'数据分析':('#e2f2fc','#287db4','library'),'协同办公':('#e1f5ed','#278568','team'),'效率工具':('#fff0d9','#b98331','skill')}
 
@@ -17,22 +18,38 @@ def button(text,fn,kind='flat'):
     b=QPushButton(text);b.setObjectName(kind);b.clicked.connect(lambda checked=False:fn());return b
 
 
+class ResponsiveHero(QWidget):
+    def __init__(self):
+        super().__init__();self.cards=[];self.columns=0
+        self.grid=QGridLayout(self);self.grid.setContentsMargins(0,0,0,0);self.grid.setSpacing(14)
+        self.setMinimumWidth(0)
+    def reflow(self):
+        cols=responsive_columns(self.width(),minimum=235,gap=14,maximum=4)
+        if cols==self.columns:return
+        self.columns=cols
+        for j in range(4):self.grid.setColumnStretch(j,1 if j<cols else 0)
+        for i,card in enumerate(self.cards):
+            self.grid.removeWidget(card);self.grid.addWidget(card,i//cols,i%cols)
+    def resizeEvent(self,event):
+        super().resizeEvent(event);self.reflow()
+
+
 def hero_cards(owner,icon):
     """Actual clickable category links. No invented experts."""
-    row=QHBoxLayout();row.setSpacing(14)
+    row=ResponsiveHero()
     specs=[('科研学习','#e0eee5',[('文献调研专家','literature-expert'),('科研专家团','research-team')]),('技术工程','#dcebf8',[('高级开发工程师','senior-dev-expert'),('编程专家团','coding-team')]),('学术写作','#ece8f9',[('学术论文润色专家','academic-polish-expert')]),('办公协同','#e1efe7',[('办公专家团','office-team')])]
     def pick(tid):
         p=owner._catalog_profiles.get(('team',tid)) or owner._catalog_profiles.get(('agent',tid))
         if p:owner.select_public_profile(p)
         else:owner.statusBar().showMessage('该专家尚未发布，请刷新公共目录。')
     for i,(title,bg,links) in enumerate(specs):
-        card=QFrame();card.setObjectName('marketCard');card.setFixedHeight(204);card.setSizePolicy(QSizePolicy.Policy.Expanding,QSizePolicy.Policy.Fixed);v=QVBoxLayout(card);v.setContentsMargins(0,0,0,8);v.setSpacing(3)
-        header=QFrame();header.setFixedHeight(94);header.setStyleSheet('QFrame {background:'+bg+';border:0;border-top-left-radius:12px;border-top-right-radius:12px;}');h=QHBoxLayout(header);h.setContentsMargins(12,0,0,0);h.setSpacing(1);t=label(title,'cardTitle');t.setStyleSheet('font-size:17px;font-weight:700;background:transparent;');h.addWidget(t,1)
-        photo=QLabel();photo.setFixedSize(108,86);pix=QPixmap();pix.loadFromData(base64.b64decode(HERO_ART[i]));photo.setPixmap(pix.scaled(108,86,Qt.AspectRatioMode.KeepAspectRatioByExpanding,Qt.TransformationMode.SmoothTransformation));photo.setAlignment(Qt.AlignmentFlag.AlignCenter);h.addWidget(photo);v.addWidget(header)
+        card=QFrame();card.setObjectName('marketCard');card.setMinimumHeight(154);card.setMinimumWidth(0);card.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Preferred);v=QVBoxLayout(card);v.setContentsMargins(0,0,0,8);v.setSpacing(3)
+        header=QFrame();header.setFixedHeight(94);header.setStyleSheet('QFrame {background:'+bg+';border:0;border-top-left-radius:12px;border-top-right-radius:12px;}');h=QHBoxLayout(header);h.setContentsMargins(12,0,0,0);h.setSpacing(1);t=label(title,'cardTitle',True);t.setMinimumWidth(0);t.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Preferred);t.setStyleSheet('font-size:17px;font-weight:700;background:transparent;');h.addWidget(t,1)
+        photo=QLabel();photo.setFixedSize(84,76);pix=QPixmap();pix.loadFromData(base64.b64decode(HERO_ART[i]));photo.setPixmap(pix.scaled(84,76,Qt.AspectRatioMode.KeepAspectRatioByExpanding,Qt.TransformationMode.SmoothTransformation));photo.setAlignment(Qt.AlignmentFlag.AlignCenter);h.addWidget(photo);v.addWidget(header)
         for name,tid in links:
             b=button(name+'  ›',lambda t=tid:pick(t));b.setStyleSheet('QPushButton{text-align:left;padding:5px 12px;color:#31586d;border:0;background:transparent;font-size:12px;} QPushButton:hover{background:#eaf4fa;}');v.addWidget(b)
-        v.addStretch(1);row.addWidget(card,1)
-    return row
+        v.addStretch(1);row.cards.append(card)
+    row.reflow();return row
 
 class SkillMarket(QWidget):
     def __init__(self,owner,icon,search):

@@ -3,7 +3,8 @@ import time
 from .api import BrainError
 
 ACTIVE = frozenset({'queued', 'planning', 'running'})
-TERMINAL = frozenset({'succeeded', 'failed', 'cancelled', 'interrupted'})
+TERMINAL = frozenset({'succeeded', 'failed', 'cancelled', 'interrupted', 'incomplete'})
+SUSPENDED = frozenset({'awaiting_input','paused'})
 
 
 class Workflow:
@@ -16,7 +17,7 @@ class Workflow:
 
     def inspect(self, task_id):
         task = self.api.task(task_id)
-        if task['status'] not in ACTIVE | TERMINAL:
+        if task['status'] not in ACTIVE | TERMINAL | SUSPENDED:
             raise BrainError('未知任务状态，请检查云端版本。')
         return task
 
@@ -32,7 +33,7 @@ class Workflow:
         while True:
             task = self.inspect(task_id)
             on_update(task)
-            if task['status'] in TERMINAL:
+            if task['status'] in TERMINAL | SUSPENDED:
                 return task
             remaining = deadline - time.monotonic()
             if remaining <= 0:

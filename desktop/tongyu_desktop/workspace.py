@@ -98,8 +98,10 @@ def read_bytes(root, rel, limit):
         fd=os.open(p, flags)
         with os.fdopen(fd,'rb') as f:
             st=os.fstat(f.fileno())
-            if not stat.S_ISREG(st.st_mode) or st.st_size>limit:
-                fail('文件过大或不是普通文件：'+rel)
+            if not stat.S_ISREG(st.st_mode):
+                fail('不是普通文件：'+rel)
+            if st.st_size>limit:
+                fail(f'文件读取大小超限：{rel}（实际 {st.st_size} bytes，上限 {limit} bytes）')
             data=f.read(limit+1)
         if len(data)>limit:fail('文件超过读取上限：'+rel)
         return data
@@ -123,8 +125,10 @@ def check_zip(data):
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as z:
             files=z.infolist()
-            if len(files)>2000 or sum(f.file_size for f in files)>32*1024*1024 or any(f.flag_bits&1 for f in files):
-                fail('Office 文档解压体积过大或已加密。')
+            if any(f.flag_bits&1 for f in files):fail('Office ZIP 含加密条目，请提供解密后的副本。')
+            if len(files)>2000:fail(f'Office 全量解析条目数超限：{len(files)}，上限 2000。')
+            expanded=sum(f.file_size for f in files)
+            if expanded>32*1024*1024:fail(f'Office 全量解析解压体积超限：{expanded} bytes，上限 32 MiB。DOCX 正文请使用工作区分段读取。')
     except zipfile.BadZipFile:
         fail('Office 文档格式无效。')
 

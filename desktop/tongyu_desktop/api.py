@@ -1,9 +1,15 @@
 """Account-scoped Brain v0.5 API client, independent of GUI."""
 import json
+import os
+import tempfile
+from pathlib import Path
 import re
+from collections import OrderedDict
+from threading import RLock
 from urllib.parse import urlparse
 
 import httpx
+from .connection import BRAIN_ORIGIN
 
 
 class BrainError(RuntimeError):
@@ -22,14 +28,23 @@ def _id(value):
 class BrainAPI:
     def __init__(self, base_url, transport=None):
         u = urlparse(base_url)
-        if not ((u.scheme == 'http' and u.hostname == '127.0.0.1') or (u.scheme == 'https' and u.hostname)) or u.username or u.password or u.path not in ('', '/') or u.query or u.fragment:
+        if not ((u.scheme == 'http' and u.hostname == '127.0.0.1') or (u.scheme == 'https' and u.hostname) or base_url.rstrip('/') == BRAIN_ORIGIN) or u.username or u.password or u.path not in ('', '/') or u.query or u.fragment:
             raise BrainError('Brain requires verified HTTPS or a trusted local loopback tunnel')
         self.http = httpx.Client(base_url=base_url, trust_env=False, follow_redirects=False,
                                  timeout=httpx.Timeout(150, connect=10), transport=transport)
         self.token = ''
         self.identity = None
+        self._activity_lock608=RLock()
+        self._activity_cache608=OrderedDict()
+        self._activity_generation608=0
+
+    def _clear_activity608(self):
+        with self._activity_lock608:
+            self._activity_generation608+=1
+            self._activity_cache608.clear()
 
     def close(self):
+        self._clear_activity608()
         self.http.close()
         self.token = ''
         self.identity = None
@@ -48,6 +63,17 @@ class BrainAPI:
     def _request(self, method, path, **kwargs):
         try:
             r = self.http.request(method, path, headers=self._headers(), **kwargs)
+            if path.startswith('/api/lake611/') and not r.is_success:
+                try:detail=r.json().get('detail','')
+                except ValueError:detail=''
+                errors={'lake_connection_not_configured':'Brain 尚未启用数据湖，请管理员先配置接入令牌和安全网关。',
+                        'provider_reasoning_not_authorized':'管理员尚未确认模型供应商的推理归档许可。',
+                        'consent_acknowledgment_required':'请确认数据共享权限。',
+                        'private_workspace_or_connector_excluded':'该历史任务包含私人工作区或连接器资料，不允许自动入湖。',
+                        'content_consent_required':'请先保存当前账号的正文归档授权。',
+                        'task_not_terminal':'请等待任务完成再授权历史正文。'}
+                message=errors.get(detail,'数据湖设置失败，请检查当前账号授权、服务版本及配置。') if isinstance(detail,str) else '数据湖请求参数无效。'
+                raise BrainError(f'{message} HTTP {r.status_code}')
             if path == '/api/v060/model-config' and not r.is_success:
                 messages = {403:'个人模型配置访问被拒绝。',409:'Brain 尚未启用个人模型配置。',422:'模型配置无效：检查模型 ID、协议、API Key 和公网 HTTPS 443 地址。'}
                 if r.status_code in messages:raise BrainError(f'{messages[r.status_code]} HTTP {r.status_code}')
@@ -88,14 +114,30 @@ class BrainAPI:
     def capabilities(self):
         return self._request('GET','/api/workbench/capabilities')
 
-    def create_job(self,instruction,employee_id=None,skill_id=None,library_query=None,team_id=None):
-        return _id(self._request('POST','/api/workbench/jobs',json={'instruction':instruction,'employee_id':employee_id,'skill_id':skill_id,'library_query':library_query,'team_id':team_id})['task_id'])
+    @staticmethod
+    def _execution_options(max_parallel_agents=None,max_retries=None):
+        options={}
+        if max_parallel_agents is not None:
+            if type(max_parallel_agents) is not int or not 1<=max_parallel_agents<=10:raise BrainError('Invalid parallel agent limit')
+            options['max_parallel_agents']=max_parallel_agents
+        if max_retries is not None:
+            if type(max_retries) is not int or not 0<=max_retries<=5:raise BrainError('Invalid research retry limit')
+            options['max_retries']=max_retries
+        return options
+
+    def create_job(self,instruction,employee_id=None,skill_id=None,library_query=None,team_id=None,max_parallel_agents=None,max_retries=None,customer_companies=None):
+        body={'instruction':instruction,'employee_id':employee_id,'skill_id':skill_id,'library_query':library_query,'team_id':team_id,**self._execution_options(max_parallel_agents,max_retries)}
+        if customer_companies is not None:body['customer_companies']=customer_companies
+        return _id(self._request('POST','/api/workbench/jobs',json=body)['task_id'])
+
+    def retry_research(self,task_id,max_parallel_agents=None,max_retries=None):
+        return _id(self._request('POST','/api/workbench/research-retry',json={'task_id':_id(task_id),**self._execution_options(max_parallel_agents,max_retries)})['task_id'])
 
     def schedules(self):
         return self._request('GET','/api/workbench/schedules')['items']
 
-    def create_schedule(self,instruction,delay_seconds,employee_id=None,skill_id=None,team_id=None):
-        return self._request('POST','/api/workbench/schedules',json={'instruction':instruction,'delay_seconds':delay_seconds,'employee_id':employee_id,'skill_id':skill_id,'team_id':team_id})
+    def create_schedule(self,instruction,delay_seconds,employee_id=None,skill_id=None,team_id=None,max_parallel_agents=None,max_retries=None):
+        return self._request('POST','/api/workbench/schedules',json={'instruction':instruction,'delay_seconds':delay_seconds,'employee_id':employee_id,'skill_id':skill_id,'team_id':team_id,**self._execution_options(max_parallel_agents,max_retries)})
 
     def cancel_schedule(self,sid):
         return self._request('DELETE','/api/workbench/schedules/'+_id(sid))
@@ -134,6 +176,7 @@ class BrainAPI:
             if temp is not None: temp.unlink(missing_ok=True)
 
     def login(self, username, password):
+        self._clear_activity608()
         self.token = ''
         self.identity = None
         result = self._request('POST', '/api/auth/login', json={'username': username, 'password': password})
@@ -144,7 +187,30 @@ class BrainAPI:
             self.token = ''
             raise
 
+    def reauthenticate(self, password, expected_account_id):
+        """Re-login on the same verified Brain, without storing the password.
+        Never switch identities or replay the request which returned 401.
+        An expired/revoked access token cannot be refreshed by itself.
+        """
+        old=dict(self.identity or {})
+        if old.get('account_id')!=_id(expected_account_id) or not old.get('username'):
+            raise BrainError('原任务的账号身份已变化，请重新登录。')
+        if not password:raise BrainError('请输入原账号密码。')
+        try:
+            identity=self.login(old['username'],password)
+            if identity.get('account_id')!=expected_account_id:
+                # The server may have recreated an account with the same name.
+                # Revoke the newly obtained credential; do not read old tasks.
+                try:self.logout()
+                except Exception:pass
+                raise BrainError('账号 ID 已变化，不能恢复原账号任务。')
+            return identity
+        except BaseException:
+            self._clear_activity608();self.token='';self.identity=old
+            raise
+
     def resume(self, username, token):
+        self._clear_activity608()
         self.token = token
         self.identity = None
         try:
@@ -158,6 +224,7 @@ class BrainAPI:
             if self.token:
                 self._request('POST', '/api/auth/logout')
         finally:
+            self._clear_activity608()
             self.token = ''
             self.identity = None
 
@@ -179,12 +246,14 @@ class BrainAPI:
     def history(self, session_id):
         return self._request('GET', '/api/sessions/' + _id(session_id))
 
-    def stream(self, session_id, message, emit, progress=None, effort=None):
+    def stream(self, session_id, message, emit, progress=None, effort=None, lake_plain=False, web_research=False):
         _id(session_id)
         if not isinstance(message,str) or not message.strip():
             raise BrainError('请输入消息。')
         if effort not in (None,'none','low','high','xhigh'):raise BrainError('无效思考模式。')
         body={'session_id':session_id,'message':message}
+        if lake_plain:body['lake_plain']=True
+        if web_research:body['web_research']=True
         if effort is not None:body.update(reasoning_effort=effort,enable_thinking=effort!='none')
         request_id = None
         parts = []
@@ -250,10 +319,123 @@ class BrainAPI:
             raise BrainError('请输入任务描述。')
         return _id(self._request('POST', '/api/tasks', json={'instruction': instruction})['task_id'])
 
+    @staticmethod
+    def _activity_page674(page, cursor):
+        incoming=page['items'];next_id=page['next_after_id'];more=page['has_more']
+        if not isinstance(incoming,list) or type(next_id) is not int or next_id<cursor or type(more) is not bool:
+            raise ValueError('bad activity page')
+        if any(not isinstance(e,dict) or type(e.get('id')) is not int or not cursor<e['id']<=next_id for e in incoming):
+            raise ValueError('bad activity event')
+        ids=[e['id'] for e in incoming]
+        if ids!=sorted(set(ids)):raise ValueError('unordered activity events')
+        if more and next_id==cursor:raise ValueError('stalled activity cursor')
+        return incoming,next_id,more
+
     def task(self, task_id):
-        result = self._request('GET', '/api/tasks/' + _id(task_id))
-        if result.get('task_id') != task_id:
-            raise BrainError('任务身份不一致。')
+        # First view is the tail; subsequent polls fetch at most two pages.
+        # A bounded local display cache is NOT the server's durable trace log.
+        task_id=_id(task_id)
+        with self._activity_lock608:
+            key=(self.token,task_id);generation=self._activity_generation608
+            previous=self._activity_cache608.get(key)
+            cursor=previous['next_after_id'] if previous else 0
+        params={'activity_after':cursor}
+        if previous is None:params['activity_tail']=True
+        result=self._request('GET','/api/tasks/'+task_id,params=params)
+        if result.get('task_id')!=task_id:raise BrainError('任务身份不一致。')
+        page=result.get('activity608')
+        if page is None:return result
+        items=[];more=False;activity_error=None;older=False
+        try:
+            for index in range(2):
+                incoming,next_id,more=self._activity_page674(page,cursor)
+                older=older or bool(page.get('older_available'))
+                items.extend(incoming);cursor=next_id
+                if not more or index==1:break
+                page=self._request('GET','/api/tasks/'+task_id+'/activity608',params={'after_id':cursor})
+        except (BrainError,KeyError,TypeError,ValueError) as exc:
+            if isinstance(exc,BrainError) and 'HTTP 401' in str(exc):raise
+            activity_error='部分实时轨迹暂未读取；后续查询将继续同步。'
+            more=True
+        with self._activity_lock608:
+            if generation!=self._activity_generation608 or key[0]!=self.token:
+                raise BrainError('账号已切换，请重新查询任务。')
+            existing=self._activity_cache608.get(key,previous) or {'items':[],'next_after_id':0}
+            merged={e['id']:e for e in existing['items']}
+            merged.update({e['id']:e for e in items})
+            ids=sorted(merged)
+            older=older or existing.get('older_available',False) or len(ids)>600
+            cache={'items':[merged[i] for i in ids[-600:]],'next_after_id':max(cursor,existing['next_after_id']),'has_more':more,'older_available':bool(older)}
+            self._activity_cache608[key]=cache;self._activity_cache608.move_to_end(key)
+            while len(self._activity_cache608)>4:self._activity_cache608.popitem(last=False)
+        result['activity608']={**cache,**({'error':activity_error} if activity_error else {})}
+        return result
+
+    def export_activity674(self,task_id,destination):
+        # User-selected local file, one page at a time, separate worker.
+        # Freeze a high-water cursor; no reliance on the display cache.
+        tid=_id(task_id);path=Path(destination)
+        with self._activity_lock608:
+            token=self.token;generation=self._activity_generation608
+        def guard():
+            with self._activity_lock608:
+                if self.token!=token or self._activity_generation608!=generation:
+                    raise BrainError('账号已切换，轨迹导出已取消。')
+        guard()
+        snap=self._request('GET','/api/tasks/'+tid,params={'activity_after':0,'activity_tail':True})
+        guard()
+        if snap.get('task_id')!=tid or not isinstance(snap.get('activity608'),dict):raise BrainError('当前 Brain 不支持轨迹导出。')
+        tail=snap['activity608']
+        _,watermark,_=self._activity_page674(tail,0)
+        if not tail.get('tail'):raise BrainError('请先升级 Brain 后再导出完整轨迹。')
+        fd,tmp=tempfile.mkstemp(prefix='.tongyu-trace-',dir=path.parent)
+        count=0;cursor=0
+        try:
+            with os.fdopen(fd,'w',encoding='utf-8',newline='\n') as f:
+                f.write(json.dumps({'type':'tongyu_activity_snapshot','task_id':tid,'through_trace_id':watermark},ensure_ascii=False)+'\n')
+                while cursor<watermark:
+                    guard()
+                    page=self._request('GET','/api/tasks/'+tid+'/activity608',params={'after_id':cursor,'limit':200})
+                    guard()
+                    incoming,next_id,more=self._activity_page674(page,cursor)
+                    for event in incoming:
+                        if event['id']<=watermark:
+                            f.write(json.dumps(event,ensure_ascii=False)+'\n');count+=1
+                    if next_id<=cursor or (not more and next_id<watermark):raise BrainError('云端记录已变化，导出未完成，请重试。')
+                    cursor=next_id
+                f.flush();os.fsync(f.fileno())
+            guard();os.replace(tmp,path)
+        finally:
+            Path(tmp).unlink(missing_ok=True)
+        return count
+
+    def context660(self,sid):
+        return self._request('GET','/api/context660/sessions/'+_id(sid))
+
+    def save_context660(self,sid,value):
+        return self._request('PUT','/api/context660/sessions/'+_id(sid),json=value)
+
+    def memories660(self):
+        return self._request('GET','/api/context660/memories')['items']
+
+    def memory660(self,action,value):
+        if action=='add':return self._request('POST','/api/context660/memories',json={'text':value['text'],'group_id':value.get('group_id')})
+        path='/api/context660/memories/'+_id(value['id'])
+        if action=='delete':return self._request('DELETE',path)
+        if action=='edit':return self._request('PUT',path,json={'text':value['text'],'group_id':value.get('group_id')})
+        raise BrainError('Unknown memory operation')
+
+    def task_context660(self,tid):
+        return self._request('GET','/api/tasks/'+_id(tid)+'/context660')
+
+    def pause660(self,tid):
+        result=self._request('POST','/api/tasks/'+_id(tid)+'/pause660')
+        if result.get('task_id')!=tid:raise BrainError('任务身份不一致。')
+        return result
+
+    def resume660(self,tid,answer=None):
+        result=self._request('POST','/api/tasks/'+_id(tid)+'/resume660',json={'answer':answer})
+        if result.get('task_id')!=tid:raise BrainError('任务身份不一致。')
         return result
 
     def tasks(self):

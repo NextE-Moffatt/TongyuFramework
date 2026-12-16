@@ -31,7 +31,8 @@ class RecentHistory:
         status=row.get('status',old.get('status','queued'))
         updated=row.get('updated_at') or old.get('updated_at') or stamp()
         stale=bool(old.get('_server_updated_at') and row.get('updated_at') and old['_server_updated_at']>row['updated_at'])
-        if old.get('status') in TERMINAL and status in ACTIVE:stale=True
+        if old.get('status') in TERMINAL and status in ACTIVE:
+            stale=not bool(row.get('updated_at') and old.get('_server_updated_at') and row['updated_at']>old['_server_updated_at'])
         data={**old,'id':rid,'kind':'task','status':old['status'] if stale else status,
               'title':title_for(title or row.get('title') or row.get('instruction') or old.get('title')) or '协作任务 '+rid[:8],
               'source':source or row.get('source') or old.get('source') or 'task',

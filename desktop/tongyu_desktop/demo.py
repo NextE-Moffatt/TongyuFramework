@@ -34,7 +34,7 @@ class DemoAPI:
         item = self._sessions[sid]
         return {'session_id': sid, 'title': item['title'], 'messages': [m.copy() for m in item['messages']], 'turns': len(item['messages']) // 2}
 
-    def stream(self, sid, message, emit, progress=None, effort=None):
+    def stream(self, sid, message, emit, progress=None, effort=None, lake_plain=False):
         prior = self._sessions[sid]['messages']
         answer = '【离线模拟，不调用 Qwen】收到：' + message
         if prior:

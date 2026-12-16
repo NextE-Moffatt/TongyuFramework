@@ -20,6 +20,8 @@ class ClientRun:
         caps=request(self.api,'GET','/api/workbench/harness')
         if caps.get('protocol')!=1:raise BrainError('Brain Harness 协议不兼容。')
         payload={'instruction':text,**options,'workspace':self.tools.root is not None,'edit':self.tools.edit,'feishu':self.tools.feishu is not None}
+        if self.tools.root is not None and caps.get('workspace609')==1:payload['workspace609']=True
+        if payload.get('public_query') and caps.get('workspace609')!=1:raise BrainError('请先升级 Brain 到 RC6.3 再使用联合研究。')
         if self.tools.feishu is not None and caps.get('feishu_extension')==1:
             from .feishu_capabilities import OPERATIONS,WRITE_TOOLS
             writable=getattr(self.tools.feishu,'write_enabled',False)

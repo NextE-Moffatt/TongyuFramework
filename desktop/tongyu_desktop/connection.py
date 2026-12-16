@@ -7,6 +7,9 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 
+BRAIN_ORIGIN = "http://192.168.100.202:18760"
+
+
 class ConnectionErrorSafe(RuntimeError):
     pass
 
@@ -25,8 +28,8 @@ class ConnectionSettings:
             raise ConnectionErrorSafe('Unsupported connection mode')
         if self.mode == 'https':
             u=urlparse(self.brain_url)
-            if u.scheme!='https' or not u.hostname or u.username or u.password or u.path not in ('','/') or u.query or u.fragment:
-                raise ConnectionErrorSafe('Administrator must configure a trusted HTTPS Brain origin')
+            if (u.scheme!='https' and self.brain_url.rstrip('/')!=BRAIN_ORIGIN) or not u.hostname or u.username or u.password or u.path not in ('','/') or u.query or u.fragment:
+                raise ConnectionErrorSafe('Brain must use a trusted HTTPS origin or the fixed Tongyu VPN origin')
         if self.mode == 'ssh':
             if not self.host or any(c.isspace() for c in self.host) or not self.ssh_user.strip():
                 raise ConnectionErrorSafe('SSH host and username are required')

@@ -16,6 +16,8 @@ from .workspace import (safe_root,relative_path,target_path,read_bytes,extract_d
     FolderScan,auto_excluded,CODE_SUFFIXES,READ_SUFFIXES,TEXT_SUFFIXES,MAX_FILE_BYTES,MAX_TEXT_BYTES,
     MAX_WRITE_BYTES,MAX_SCAN_ENTRIES,MAX_SCAN_DEPTH,FileSnapshot,RunContext,Edit,apply_edit,sha)
 from .executor import _plain_path
+from . import fileops609 as fs609
+from . import docx610
 
 MAX_READ=512*1024
 MAX_CHUNK=6500
@@ -89,7 +91,7 @@ class ProjectTools:
         self.selected={relpath(x) for x in selected}
         self.edit=bool(edit and group);self.feishu=feishu
         self.stages={};self.reads={};self.results={};self.calls=0;self.last='';self.scan=None
-        self.successful_reads=set()
+        self.successful_reads=set();self.operations={}
         if self.root and self.selected:
             for rel in self.selected:target_path(self.root,rel)
 
@@ -132,7 +134,7 @@ class ProjectTools:
         start=offset(start);names=self.names()
         if path!='.':
             p=relative_path(path);require(not any(excluded(x) for x in p.parts),'排除目录。');prefix=p.as_posix()+'/';names=[n for n in names if n.startswith(prefix)]
-        found=[];errors=0;end=start
+        found=[];errors=0;end=start;skipped=0;diagnostics=[]
         # One page searches at most 40 files, 512 KiB each. No regex execution.
         for rel in names[start:start+40]:
             if Path(rel).suffix.lower() in TEXT_SUFFIXES:
@@ -142,20 +144,47 @@ class ProjectTools:
                         if query.casefold() in line.casefold():
                             found.append({'path':rel,'line':lineno,'excerpt':line[:260]});break
                 except (BrainError,OSError,UnicodeError):errors+=1
+            elif Path(rel).suffix.lower()=='.docx':
+                try:
+                    rel=self.scoped(rel)
+                    result=docx610.scan(target_path(self.root,rel),query=query)
+                    for match in result['matches']:
+                        found.append({'path':rel,'line':match['paragraph'],'offset':match['offset'],'excerpt':match['excerpt'],'format':'docx_body'})
+                except docx610.DocumentReadError as exc:
+                    errors+=1
+                    if len(diagnostics)<5:diagnostics.append({'path':rel,'code':exc.code})
+                except (BrainError,OSError,UnicodeError):errors+=1
+            else:skipped+=1
             end+=1
             if len(json.dumps(found,ensure_ascii=False))>8500:break
-        return {'matches':found,'next_offset':end if end<len(names) else None,'scanned':end-start,'unreadable':errors,'eligible':len(names),'scan_limited':self.scan.limited}
+        return {'matches':found,'next_offset':end if end<len(names) else None,'scanned':end-start,'unreadable':errors,'eligible':sum(Path(n).suffix.lower() in TEXT_SUFFIXES or Path(n).suffix.lower()=='.docx' for n in names),'skipped_unsupported':skipped,'read_errors':diagnostics,'scan_limited':self.scan.limited}
+
+    def read_docx(self,rel,start):
+        # Same authorized-path rules as the ordinary reader. No raw ZIP/media load.
+        rel=self.scoped(rel)
+        result=docx610.scan(target_path(self.root,rel),start)
+        result.pop('matches',None)
+        if start and rel in self.reads and self.reads[rel]!=result['digest']:
+            raise docx610.DocumentReadError('docx_changed','文档正文已发生变化，请从 offset=0 重新读取。')
+        if result['text'].strip():self.successful_reads.add(rel)
+        self.reads[rel]=result['digest']
+        return {'path':rel,**result,'staged':False,'editable':False}
 
     def read(self,path,start):
-        rel=self.scoped(path);start=offset(start);text,data=self.content(rel)
+        rel=self.scoped(path)
+        if Path(rel).suffix.lower()=='.docx':return self.read_docx(rel,start)
+        start=offset(start);text,data=self.content(rel)
         require(start<=len(text),'读取偏移超出文件。')
         digest=sha(text.encode('utf-8'));end=min(len(text),start+MAX_CHUNK)
         while len(json.dumps(text[start:end],ensure_ascii=False))>11000:end=start+(end-start)//2
         self.successful_reads.add(rel);self.reads[rel]=digest
         return {'path':rel,'text':text[start:end],'offset':start,'next_offset':end if end<len(text) else None,'total_chars':len(text),'digest':digest,'staged':rel in self.stages,'editable':self.edit and Path(rel).suffix.lower() in TEXT_SUFFIXES and (rel in self.stages or data is not None and len(data)<=MAX_TEXT_BYTES)}
 
+    def no_operation_conflict(self,rel):
+        require(not any(rel==p or rel.startswith(p+"/") or p.startswith(rel+"/") for op in self.operations.values() for p in (op.source,op.dest) if p),"存在冲突的待审核操作。")
+
     def replace(self,path,digest,old,new):
-        require(self.edit,'当前任务仅分析。');rel=self.scoped(path)
+        require(self.edit,'当前任务仅分析。');rel=self.scoped(path);self.no_operation_conflict(rel)
         require(Path(rel).suffix.lower() in TEXT_SUFFIXES,'Office/PDF 原格式修改未接入。')
         require(isinstance(old,str) and old and isinstance(new,str),'无效替换文本。')
         current,raw=self.content(rel);current_digest=sha(current.encode('utf-8'))
@@ -171,7 +200,7 @@ class ProjectTools:
         return {'path':rel,'status':'staged_not_written','digest':sha(updated.encode()),'next':'read again before another edit'}
 
     def create(self,path,content):
-        require(self.edit,'当前任务仅分析。');rel=self.scoped(path,creating=True)
+        require(self.edit,'当前任务仅分析。');rel=self.scoped(path,creating=True);self.no_operation_conflict(rel)
         require(Path(rel).suffix.lower() in TEXT_SUFFIXES,'只允许暂存新文本文件。')
         p=target_path(self.root,rel,existing=False)
         require(not os.path.lexists(p) and rel not in self.stages and len(self.stages)<MAX_STAGED,'目标已存在或暂存数量超限。')
@@ -218,7 +247,17 @@ class ProjectTools:
             if tool.startswith('feishu.'):
                 require(self.feishu is not None,'本次未授权飞书。');data=self.transfer_feishu(tool,args) if tool in ('feishu.drive_upload','feishu.drive_download') else self.feishu.execute(tool,args)
             else:
-                func={'workspace.list':self.list_files,'workspace.search':self.search,'workspace.read':self.read,'workspace.replace':self.replace,'workspace.create':self.create}.get(tool)
+                func={'workspace.list':self.list_files,'workspace.search':self.search,'workspace.read':self.read,'workspace.replace':self.replace,'workspace.create':self.create,
+                      'workspace.copy':lambda path,destination:fs609.stage_file(self,'copy',path,destination),
+                      'workspace.move':lambda path,destination:fs609.stage_file(self,'move',path,destination),
+                      'workspace.delete':lambda path:fs609.stage_file(self,'delete',path),
+                      'workspace.mkdir':lambda path:fs609.stage_dir(self,'mkdir',path),
+                      'workspace.rmdir':lambda path:fs609.stage_dir(self,'rmdir',path),
+                      'workspace.directories':lambda start:fs609.list_dirs(self,start),
+                      'workspace.read_page':lambda path,page,start:fs609.read_page(self,path,page,start),
+                      'workspace.table_stats':lambda path,column,sheet:fs609.table_stats(self,path,column,sheet),
+                      'workspace.office_edit':lambda path,operation:fs609.office_change(self,path,operation),
+                      'workspace.office_create':lambda path,spec:fs609.office_create(self,path,spec)}.get(tool)
                 require(func is not None,'未知工具，拒绝执行。')
                 # Map protocol offset to implementation parameter.
                 kwargs=dict(args)
@@ -226,10 +265,16 @@ class ProjectTools:
                 data=func(**kwargs)
             result={'command_id':cid,'ok':True,'output':json.dumps(data,ensure_ascii=False)}
             require(len(result['output'])<=14000,'工具输出过长，请缩小范围。')
+        except docx610.DocumentReadError as exc:
+            result={'command_id':cid,'ok':False,'output':json.dumps({'diagnostic':{'category':'validation','document_code':exc.code,**exc.metadata},'message':str(exc)},ensure_ascii=False)}
         except FeishuDiagnostic as exc:
             result={'command_id':cid,'ok':False,'output':json.dumps({'diagnostic':exc.diagnostic,'message':str(exc)[:300]},ensure_ascii=False)}
         except (BrainError,OSError,TypeError,ValueError,KeyError,UnicodeError) as exc:
             result={'command_id':cid,'ok':False,'output':str(exc)[:350] if isinstance(exc,BrainError) else 'Tool failed: '+type(exc).__name__}
+        except ImportError:
+            result={'command_id':cid,'ok':False,'output':'缺少文档处理库；请运行 RC6.3 的 install_document_support.ps1。'}
+        except Exception as exc:
+            result={'command_id':cid,'ok':False,'output':'Tool failed: '+type(exc).__name__}
         self.results[cid]=(fingerprint,result)
         return result
 

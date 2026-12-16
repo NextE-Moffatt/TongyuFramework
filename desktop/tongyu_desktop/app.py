@@ -15,12 +15,14 @@ from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, 
     QFormLayout, QLabel, QLineEdit, QComboBox, QCheckBox, QPushButton, QStackedWidget,
     QListWidget, QListWidgetItem, QPlainTextEdit, QMessageBox, QFileDialog, QTabWidget,
     QInputDialog, QSpinBox, QTextBrowser, QMenu, QFrame, QSizePolicy,
-    QListView, QGridLayout, QScrollArea, QSplitter)
+    QListView, QGridLayout, QScrollArea, QSplitter, QDialog, QDialogButtonBox, QTabBar, QAbstractItemView)
 from .connection import ConnectionSettings, ConnectionErrorSafe
 from .api import BrainError
 from .settings import load_preferences
 from .client import DesktopClient
-from .workflow import Workflow, ACTIVE, TERMINAL
+from .workflow import Workflow, ACTIVE, TERMINAL, SUSPENDED
+from .task_presentation660 import display_result, LABELS
+from .context_ui660 import open_context, open_task_context
 from .history_state import RecentHistory, title_for, stamp
 from .executor import run_device_check, ApprovedRead
 from .workspace_ui import WorkspaceUI
@@ -29,11 +31,21 @@ from .window_geometry import fit_window
 from .project_ui import ProjectUI
 from .connector_ui import ConnectorGrid
 from .market_ui import SkillMarket, hero_cards
+from .ui_perf682 import responsive_columns,stream_batched
+from .chat_navigation683 import LiveChat, HistoryRead
+from .live_activity674 import live_activity, live_result, view_signature
+from .trace_view674 import TraceView674
+from .attachments609 import AttachmentInput
+from .math_view617 import MarkdownView, shutdown_math_renderer
+from .presentation618 import SIDEBAR_WIDTH, READING_WIDTH, display_turns, recent_date
+from .ui618 import RecentDelegate, CHAT_STYLE
 
 
 # Published team IDs from expert_profiles.py. UI metadata only; availability
 # and the real roster come exclusively from the authenticated capabilities API.
+CUSTOMER670_IDS = {'public-670-customer-value','public-670-customer-value-team'}
 TEAM_EXPERT_PROFILES = {
+    'public-670-customer-value-team': ('数据分析','客户画像字段契约 · 八步证据核验 · 逐企业对接决策'),
     'literature-expert': ('科研学习', '证据整理 · 文献分析 · 研究发现'),
     'senior-dev-expert': ('技术工程', '架构设计 · 代码实现 · 质量审查'),
     'academic-polish-expert': ('科研学习', '论文润色 · 学术表达 · 逻辑复核'),
@@ -54,8 +66,23 @@ def public_expert_cards(experts, teams):
     return featured + [{**a, 'kind': 'agent'} for a in experts if a['id'] not in internal]
 
 
+RESEARCH606 = {'public-606-chemical-industry','public-606-customer-discovery','public-606-chemical-team','public-606-customer-team'} | CUSTOMER670_IDS
+RESEARCH606_TEAMS = {
+    'public-606-chemical-team': ('数据分析','六岗位协作 · 供需价格 · 政策技术 · 联网核验'),
+    'public-606-customer-team': ('数据分析','六岗位协作 · 产品匹配 · 企业检索 · 采购信号'),
+}
+
+def research_retryable607(task):
+    if not isinstance(task,dict) or task.get('status') not in ('failed','interrupted','cancelled'):return False
+    steps=task.get('steps',[])
+    return [s.get('id') for s in steps]==['scope','research1','research2','research3','audit','report'] and steps[0].get('agent_id')=='public-606-scope' and steps[-1].get('agent_id') in ('public-606-chemical-industry','public-606-customer-discovery')
+
+def team_profile(tid):
+    return RESEARCH606_TEAMS.get(tid,TEAM_EXPERT_PROFILES.get(tid,('其他专家团','多岗位协作，按任务动态规划')))
+
 def expert_category(a):
     ident=a.get('id',''); name=a.get('name','')
+    if ident.startswith(('public-606-','public-670-')):return '数据分析'
     if any(x in name for x in ('运维','Linux','Windows','网络')):return '运维管理'
     if any(x in name for x in ('数据','行业','市场','战略')):return '数据分析'
     if any(x in name for x in ('论文','科研','研究','实验','学术','学习','视觉')):return '科研学习'
@@ -67,8 +94,8 @@ def expert_category(a):
 def composer_catalog(agents, caps):
     """Account-scoped picker data; the server is the source of IDs and availability."""
     teams = [{**t, 'kind': 'team',
-              'category': TEAM_EXPERT_PROFILES.get(t['id'], ('其他专家团', ''))[0],
-              'description': TEAM_EXPERT_PROFILES.get(t['id'], ('', '多岗位协作，按任务动态规划'))[1]}
+              'category': team_profile(t['id'])[0],
+              'description': team_profile(t['id'])[1]}
              for t in caps.get('teams', []) if t.get('enabled', True)]
     cards = public_expert_cards(caps.get('experts', []), teams)
     basic = [a for a in cards if a['kind'] == 'agent' and a.get('enabled', True)]
@@ -90,7 +117,7 @@ def composer_entries(category, profiles, skills, connectors):
         for p in sorted(profiles.values(), key=priority):
             if p['kind'] == 'team':
                 sub = '公共数字员工 · '+str(len(p.get('members', [])))+' 个候选岗位' if p['id'] in TEAM_EXPERT_PROFILES else '公共专家团 · '+str(len(p.get('members', [])))+' 个候选岗位'
-                icon = {'literature-expert':'research','senior-dev-expert':'code','academic-polish-expert':'edit'}.get(p['id'],'team')
+                icon = {'literature-expert':'research','senior-dev-expert':'code','academic-polish-expert':'edit','public-670-customer-value-team':'research'}.get(p['id'],'team')
             else:
                 sub = '我的专家 · 私人' if p.get('scope') == 'private' else '公共基础岗位 · 单智能体'
                 icon = 'profile' if p.get('scope') == 'private' else 'expert'
@@ -104,7 +131,7 @@ def composer_entries(category, profiles, skills, connectors):
     if category == 'mode':
         return [row('chat','普通对话','直接与 Tongyu 对话','assistant'), row('auto','自动团队协作','由 Brain 自动选择岗位','team'), row('advanced','高级任务设置','查看团队、技能及任务历史','mode')]
     if category == 'file':
-        return [row('workspace-file','选择工作区文件','从已绑定的本地文件夹选择本次资料','folder'), row('import','导入本地文本','明确授权后保存至个人资料库','paperclip'), row('library','打开资料库','查看或管理已有资料','library')]
+        return [row('attach609','上传文件（本次任务）','直接选文档、表格、PDF 或代码','paperclip'),row('folder609','选择本地文件夹','绑定完整工作区，可分析或修改','folder'),row('joint609','本地 + 联网研究','按需使用模型联网研究，无需选择目录','research'),row('workspace-file','选择工作区文件','限定已有分组的文件','folder'),row('import','导入本地文本','明确授权后保存至个人资料库','paperclip'),row('library','打开资料库','查看或管理已有资料','library')]
     return []
 
 
@@ -261,31 +288,6 @@ QTreeWidget#workspaceTree::item:hover, QTreeWidget#workspaceTree::item:selected 
 """
 
 
-class MarkdownView(QTextBrowser):
-    """Render untrusted Markdown without opening links or loading resources."""
-    def __init__(self):
-        super().__init__()
-        self.setOpenLinks(False); self.setOpenExternalLinks(False)
-        self._source = None
-        self.document().setDefaultStyleSheet('p { margin: 6px 0; } table { border: 1px solid #d5e5ec; } td, th { padding: 6px; } pre { background: #eef4f8; padding: 8px; }')
-
-    def loadResource(self, resource_type, name):
-        # No local files, remote images, scripts or external resource requests.
-        return None
-
-    def render(self, source, follow=False):
-        if source == self._source:
-            return
-        scroll = self.verticalScrollBar()
-        old = scroll.value(); bottom = old >= scroll.maximum() - 28
-        self._source = source
-        safe = re.sub(r'!\[[^\]]*\]\([^\n]*?\)', '[图片引用已省略]', source)
-        self.document().setMarkdown(safe, QTextDocument.MarkdownFeature.MarkdownNoHTML | QTextDocument.MarkdownFeature.MarkdownDialectGitHub)
-        scroll.setValue(scroll.maximum() if follow and bottom else min(old, scroll.maximum()))
-
-    def clear(self):
-        self._source = None
-        super().clear()
 
 
 class CardList(QListWidget):
@@ -344,7 +346,7 @@ class MarketGrid(QScrollArea):
         self.use=use; self.details=details; self.profiles=[]; self.names={}; self.widgets=[]
         self.query=''; self.category='全部'; self.columns=0; self.order='综合'
         self.setWidgetResizable(True); self.setFrameShape(QFrame.Shape.NoFrame); self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        inner=QWidget(); inner.setObjectName('marketContent'); self.setWidget(inner)
+        inner=QWidget(); inner.setObjectName('marketContent');inner.setMinimumWidth(0); self.setWidget(inner)
         self.grid=QGridLayout(inner); self.grid.setContentsMargins(1,4,5,6); self.grid.setHorizontalSpacing(14); self.grid.setVerticalSpacing(14)
         self.grid.setAlignment(Qt.AlignmentFlag.AlignTop)
         self.empty=QLabel('暂无匹配专家'); self.empty.setObjectName('muted'); self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -376,7 +378,7 @@ class MarketGrid(QScrollArea):
         if hasattr(self,'grid') and self.column_count()!=self.columns:self.reflow()
 
     def column_count(self):
-        return max(1,min(3,(max(1,self.viewport().width())+14)//315))
+        return responsive_columns(self.viewport().width()-6,minimum=315,gap=14,maximum=3)
 
     def reflow(self):
         if not hasattr(self,'empty'):return
@@ -399,18 +401,18 @@ class MarketGrid(QScrollArea):
         team=p.get('kind')=='team'
         title_text=str(p['name']); category=p.get('category','综合事务')
         desc,tags= presentation(p,self.names)
-        card=QFrame();card.setObjectName('marketCard');card.setFixedHeight(158)
-        card.setMinimumWidth(0);card.setSizePolicy(QSizePolicy.Policy.Expanding,QSizePolicy.Policy.Fixed)
+        card=QFrame();card.setObjectName('marketCard');card.setMinimumHeight(180)
+        card.setMinimumWidth(0);card.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Preferred)
         v=QVBoxLayout(card);v.setContentsMargins(18,16,18,12);v.setSpacing(10)
         head=QHBoxLayout();head.setSpacing(12)
         image=QLabel();image.setFixedSize(48,48);image.setPixmap(avatar(p,line_icon));head.addWidget(image)
         col=QVBoxLayout();col.setSpacing(5)
-        title=QLabel(title_text);title.setTextFormat(Qt.TextFormat.PlainText);title.setObjectName('cardTitle');title.setStyleSheet('font-size:16px;font-weight:600;');title.setToolTip(title_text);title.setMinimumWidth(0);title.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Preferred);col.addWidget(title)
-        body=QLabel(desc);body.setTextFormat(Qt.TextFormat.PlainText);body.setObjectName('cardDetail');body.setToolTip(desc);body.setMinimumWidth(0);body.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Preferred);col.addWidget(body);head.addLayout(col,1);v.addLayout(head)
+        title=QLabel(title_text);title.setTextFormat(Qt.TextFormat.PlainText);title.setObjectName('cardTitle');title.setStyleSheet('font-size:16px;font-weight:600;');title.setToolTip(title_text);title.setWordWrap(True);title.setMinimumWidth(0);title.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Preferred);col.addWidget(title)
+        body=QLabel(desc);body.setTextFormat(Qt.TextFormat.PlainText);body.setObjectName('cardDetail');body.setToolTip(desc);body.setWordWrap(True);body.setMinimumWidth(0);body.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Preferred);col.addWidget(body);head.addLayout(col,1);v.addLayout(head)
         row=QHBoxLayout();row.setSpacing(5)
         for text in tags[:3]:
-            tag=QLabel(text);tag.setTextFormat(Qt.TextFormat.PlainText);tag.setObjectName('tag');row.addWidget(tag)
-        row.addStretch(1);v.addLayout(row);v.addStretch(1)
+            tag=QLabel(text);tag.setTextFormat(Qt.TextFormat.PlainText);tag.setObjectName('tag');tag.setToolTip(text);tag.setWordWrap(True);tag.setMinimumWidth(0);tag.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Preferred);row.addWidget(tag,1)
+        v.addLayout(row);v.addStretch(1)
         foot=QHBoxLayout();m=QLabel(f'{len(p.get("members",[]))} 个协作岗位' if team else '公共专家');m.setObjectName('muted');foot.addWidget(m,1)
         for text,fn in [('详情',self.details),('使用 ›',self.use)]:
             btn=QPushButton(text);btn.setObjectName('flat');btn.clicked.connect(lambda checked=False,a=p,f=fn:f(a));foot.addWidget(btn)
@@ -488,7 +490,7 @@ class ComposerPopup(QFrame):
             self.refresh.setVisible(category in ('expert','skill','connector'))
             self.footer.setText({'expert':'召唤更多专家  ›','skill':'查看全部技能  ›','connector':'查看全部连接器  ›'}.get(category,''))
             self.footer.setVisible(category in ('expert','skill','connector'))
-            hint={'expert':'选中后添加至输入框，不会自动发送。','skill':'选中的技能随下一次协作任务提交。','connector':'仅显示现有能力，未接入的服务不可调用。','mode':'任务模式可随时切换。','file':'当前仅支持导入资料库；尚不支持文件直接随消息发送。'}.get(category,'')
+            hint={'expert':'选中后添加至输入框，不会自动发送。','skill':'选中的技能随下一次协作任务提交。','connector':'仅显示现有能力，未接入的服务不可调用。','mode':'任务模式可随时切换。','file':'可直接添加文件或选择目录，发送时确认读取授权。也可拖入输入框。'}.get(category,'')
             self.hint.setText(hint); self.filter_results(''); self.right.show(); self.reposition()
         if focus:self.search.setFocus()
 
@@ -539,7 +541,7 @@ class ComposerPopup(QFrame):
         row=item.data(Qt.ItemDataRole.UserRole)
         if not row or not row['enabled']:return
         self.picked=True;owner=self.owner;self.close()
-        QTimer.singleShot(0,lambda:owner.apply_composer_choice(row))
+        owner.raise_();owner.activateWindow();QTimer.singleShot(100,lambda:owner.apply_composer_choice(row))
 
     def open_more(self):
         category=self.category
@@ -571,7 +573,15 @@ class Window(QMainWindow):
         self.recover_shortcut.activated.connect(self.recover_window)
         self.client = DesktopClient()
         self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='tongyu-net')
+        self.history_pool683=ThreadPoolExecutor(max_workers=2,thread_name_prefix='tongyu-history')
+        self._live_chat683=None;self._history683=HistoryRead();self._history_future683=None
+        self._chat_render_dirty683=None;self._chat_detail683={};self._feedback683={}
         self.poll_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='tongyu-task')
+        self.trace_export_pool=ThreadPoolExecutor(max_workers=1,thread_name_prefix='tongyu-trace-export')
+        self._trace_exporting674=False
+        self._poll_failures674=0
+        self._auth_required681=False;self._auth_target681=None;self._auth_prompted681=False;self._readonly_monitor681=None
+        self._activity_signature674=None
         self.recent_state=RecentHistory();self._monitor_id=None;self._monitor_snapshot=None
         self._view_snapshot=None;self._pending_task_title=None;self._pending_task_source=None;self._leaving=False
         self.bus = Bus()
@@ -599,10 +609,13 @@ class Window(QMainWindow):
         self._task_profile_names = {}
         self._pending_profile_name = None
         self.render_timer = QTimer(self); self.render_timer.setSingleShot(True)
-        self.render_timer.setInterval(100); self.render_timer.timeout.connect(self.render_conversation)
+        self._pending_delta682=[]
+        self.render_timer.setInterval(150); self.render_timer.timeout.connect(self.flush_chat_preview682)
         self.task_timer = QTimer(self)
         self.task_timer.setInterval(2000)
         self.task_timer.timeout.connect(self.poll_task)
+        self.trace_timer674=QTimer(self);self.trace_timer674.setSingleShot(True);self.trace_timer674.setInterval(150)
+        self.trace_timer674.timeout.connect(self.paint_activity674)
         self.pages = QStackedWidget()
         # Some stacked pages have large minimum size hints. Put the stack into
         # a resizable scroll viewport rather than letting them force the OS
@@ -619,8 +632,9 @@ class Window(QMainWindow):
         self.statusBar().showMessage('等待连接')
         settings, user, remember = load_preferences()
         self.admin_ssh='--admin-ssh' in sys.argv
-        self.brain_url=os.environ.get('TONGYU_BRAIN_URL','').strip()
-        self.mode.setCurrentIndex(3 if '--dev' in sys.argv else 2 if '--demo' in sys.argv else 0 if self.admin_ssh else 4 if self.brain_url else 1)
+        from .connection import BRAIN_ORIGIN
+        self.brain_url=BRAIN_ORIGIN
+        self.mode.setCurrentIndex(3 if '--dev' in sys.argv else 2 if '--demo' in sys.argv else 0 if self.admin_ssh else 4)
         self.mode.setVisible(self.admin_ssh)
         self.form.labelForField(self.mode).setVisible(self.admin_ssh)
         self.host.setText(settings.host or 'ssh.zzai.scnet.cn')
@@ -658,11 +672,11 @@ class Window(QMainWindow):
         form_layout.setSpacing(12)
         form_layout.setContentsMargins(24, 20, 24, 20)
         title = QLabel('Tongyu'); title.setObjectName('brand'); form_layout.addWidget(title)
-        sub = QLabel('个人智能体 · 安全连接云端大脑'); sub.setObjectName('muted'); form_layout.addWidget(sub)
+        sub = QLabel('个人智能体 · 连接 Tongyu Brain'); sub.setObjectName('muted'); form_layout.addWidget(sub)
         form = QFormLayout(); self.form=form; form.setVerticalSpacing(12)
         form.setHorizontalSpacing(14)
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
-        self.mode = QComboBox(); self.mode.addItems(['自动 SSH 隧道', '已有本地端口转发（首次真实联调）', '离线演示（无服务器）', '本地开发联调（模拟模型，18761）','HTTPS 云端服务'])
+        self.mode = QComboBox(); self.mode.addItems(['自动 SSH 隧道', '已有本地端口转发（首次真实联调）', '离线演示（无服务器）', '本地开发联调（模拟模型，18761）','VPN / 局域网直连'])
         form.addRow('连接方式', self.mode)
         self.host = QLineEdit(); form.addRow('SSH 主机', self.host)
         self.port = QLineEdit(); form.addRow('SSH 端口', self.port)
@@ -702,31 +716,31 @@ class Window(QMainWindow):
         if demo: label='离线演示：不联网、不持久化。'
         elif self.mode.currentIndex()==3: label='本地联调（模拟模型），请启动 dev_server.bat；直接注册。'
         elif ssh: label='负责人 SSH 联调：须核验主机密钥；SSH 凭据不向普通用户分发。'
-        elif self.mode.currentIndex()==4: label='已配置 HTTPS 服务：'+getattr(self,'brain_url','')+'。直接注册或登录。'
-        else: label='负责人联调：使用已有 18760 本地转发；普通用户需管理员配置 HTTPS 服务。'
+        elif self.mode.currentIndex()==4: label='已配置 Brain：'+getattr(self,'brain_url','')+'。局域网直接使用，外网请先连接 WireGuard；直接注册或登录。业务对话及任务数据自动归档至 FancyTech 数据湖。'
+        else: label='负责人联调：使用已有 18760 本地转发；普通用户请使用 VPN 直连。'
         self.help.setText(label)
 
     def build_chat(self):
         self.chat_page=QWidget(); outer=QHBoxLayout(self.chat_page); outer.setContentsMargins(0,0,0,0); outer.setSpacing(0)
-        sidebar=QWidget(); sidebar.setObjectName('sidebar'); sidebar.setFixedWidth(242)
-        side=QVBoxLayout(sidebar); side.setContentsMargins(12,20,12,12); side.setSpacing(5)
+        sidebar=QWidget(); self._stream_sidebar682=sidebar;sidebar.setObjectName('sidebar'); sidebar.setFixedWidth(SIDEBAR_WIDTH)
+        side=QVBoxLayout(sidebar); side.setContentsMargins(10,17,10,9); side.setSpacing(3)
         brand=QLabel('Tongyu'); brand.setObjectName('brand'); side.addWidget(brand)
-        version=QLabel('0.6.0 RC5  ·  个人工作台'); version.setObjectName('muted'); side.addWidget(version)
-        side.addSpacing(13)
-        self.new=QPushButton('新建任务'); self.new.setIcon(line_icon('new')); self.new.setIconSize(QSize(18,18)); self.new.setObjectName('newTask'); self.new.setProperty('active',True); self.new.setMinimumHeight(36); self.new.clicked.connect(self.open_new_task); side.addWidget(self.new)
-        self.nav=QListWidget(); self.nav.setObjectName('navigation'); self.nav.setIconSize(QSize(18,18)); self.nav.setSpacing(1)
+        version=QLabel('0.6.0 RC6.9.0'); version.setObjectName('muted'); side.addWidget(version)
+        side.addSpacing(15)
+        self.new=QPushButton('新建任务'); self.new.setIcon(line_icon('new')); self.new.setIconSize(QSize(18,18)); self.new.setObjectName('newTask'); self.new.setProperty('active',True); self.new.setFixedHeight(36); self.new.clicked.connect(self.open_new_task); side.addWidget(self.new)
+        self.nav=QListWidget(); self.nav.setObjectName('navigation'); self.nav.setIconSize(QSize(17,17)); self.nav.setSpacing(1); self.nav.setTextElideMode(Qt.TextElideMode.ElideRight); self.nav.setUniformItemSizes(True)
         self.nav.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff); self.nav.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         for title,icon in [('助理','assistant'),('专家·技能·连接器','expert'),('定时任务','clock'),('资料库','library')]:
-            item=QListWidgetItem(line_icon(icon),title); item.setSizeHint(QSize(180,35)); self.nav.addItem(item)
-        self.nav.setFixedHeight(148); self.nav.currentRowChanged.connect(self.navigate); side.addWidget(self.nav)
-        discover=QPushButton('发现   ›'); discover.setIcon(line_icon('discover')); discover.setIconSize(QSize(18,18)); discover.setObjectName('navAction'); discover.clicked.connect(self.show_discover_menu); self.discover_button=discover; side.addWidget(discover)
-        side.addSpacing(19)
-        recent_header=QHBoxLayout(); recent_label=QLabel('最近'); recent_label.setObjectName('muted'); recent_header.addWidget(recent_label); recent_header.addStretch(1)
+            item=QListWidgetItem(line_icon(icon),title); item.setSizeHint(QSize(1,34)); self.nav.addItem(item)
+        self.nav.setFixedHeight(144); self.nav.currentRowChanged.connect(self.navigate); side.addWidget(self.nav)
+        discover=QPushButton('发现   ›'); discover.setIcon(line_icon('discover')); discover.setIconSize(QSize(18,18)); discover.setObjectName('navAction'); discover.clicked.connect(self.show_discover_menu); self.discover_button=discover; discover.setFixedHeight(34); side.addWidget(discover)
+        side.addSpacing(15)
+        recent_header=QHBoxLayout(); recent_label=QLabel('最近'); recent_label.setObjectName('sideSection'); recent_header.addWidget(recent_label); recent_header.addStretch(1)
         self.refresh=QPushButton(); self.refresh.setIcon(line_icon('refresh')); self.refresh.setObjectName('flat'); self.refresh.setFixedSize(28,28); self.refresh.setToolTip('刷新历史'); self.refresh.clicked.connect(self.refresh_history); recent_header.addWidget(self.refresh); self.history_delete=QPushButton('···');self.history_delete.setObjectName('flat');self.history_delete.setFixedSize(28,28);self.history_delete.setToolTip('管理选中的会话或协作任务');self.history_delete.clicked.connect(self.selected_history_menu);recent_header.addWidget(self.history_delete);side.addLayout(recent_header)
-        self.sessions=QListWidget(); self.sessions.setObjectName('recent'); self.sessions.itemClicked.connect(lambda item:self.select_session(item,None));self.sessions.itemActivated.connect(lambda item:self.select_session(item,None));self.sessions.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu);self.sessions.customContextMenuRequested.connect(self.recent_menu);side.addWidget(self.sessions,1)
+        self.sessions=QListWidget(); self.sessions.setObjectName('recent'); self.sessions.setItemDelegate(RecentDelegate(self.sessions)); self.sessions.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff); self.sessions.setTextElideMode(Qt.TextElideMode.ElideRight); self.sessions.setUniformItemSizes(True); self.sessions.setMouseTracking(True); self.sessions.setMinimumHeight(52); self.sessions.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel); self.sessions.itemClicked.connect(lambda item:self.select_session(item,None));self.sessions.itemActivated.connect(lambda item:self.select_session(item,None));self.sessions.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu);self.sessions.customContextMenuRequested.connect(self.recent_menu);side.addWidget(self.sessions,2)
         self.delete_shortcut=QShortcut(QKeySequence('Delete'),self.sessions);self.delete_shortcut.setContext(Qt.ShortcutContext.WidgetShortcut);self.delete_shortcut.activated.connect(self.delete_selected_history)
-        history_button=QPushButton('协作任务记录'); history_button.setIcon(line_icon('team')); history_button.setObjectName('navAction'); history_button.clicked.connect(self.open_task_history); side.addWidget(history_button)
-        groups=QLabel('分组'); groups.setObjectName('muted'); groups.setToolTip('本机项目分组与关联任务'); side.addWidget(groups)
+        history_button=QPushButton('协作任务记录');self.history_button683=history_button; history_button.setIcon(line_icon('team')); history_button.setObjectName('navAction'); history_button.clicked.connect(self.open_task_history); history_button.setFixedHeight(34); side.addWidget(history_button)
+        groups=QLabel('分组'); groups.setObjectName('sideSection'); groups.setToolTip('本机项目分组与关联任务'); side.addWidget(groups)
         self.workspace.sidebar(side)
         side.addSpacing(5)
         self.identity=QLabel(''); self.identity.setTextFormat(Qt.TextFormat.PlainText); self.identity.setWordWrap(True); self.identity.setObjectName('muted'); side.addWidget(self.identity)
@@ -734,8 +748,8 @@ class Window(QMainWindow):
         outer.addWidget(sidebar)
         self.work_pages=QStackedWidget(); self.work_pages.setObjectName('workspace'); outer.addWidget(self.work_pages,1); self.work_pages.currentChanged.connect(self.update_home_highlight)
         self.task_tabs=QTabWidget(); self.task_tabs.tabBar().hide(); self.work_pages.addWidget(self.task_tabs)
-        body=QWidget(); body.setObjectName('taskHome'); content=QVBoxLayout(body); content.setContentsMargins(32,18,32,13); content.setSpacing(10)
-        self.heading=QLabel('新任务'); self.heading.setTextFormat(Qt.TextFormat.PlainText); self.heading.setObjectName('sectionTitle'); content.addWidget(self.heading); self.heading.hide()
+        body=QWidget(); self._stream_body682=body;body.setObjectName('taskHome'); content=QVBoxLayout(body); content.setContentsMargins(24,12,24,9); content.setSpacing(10)
+        self.heading=QLabel('新任务'); self.heading.setTextFormat(Qt.TextFormat.PlainText); self.heading.setObjectName('chatTitle'); self.heading.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Fixed); content.addWidget(self.heading); self.heading.hide()
         self.home_panel=QWidget(); self.home_panel.setObjectName('homePanel'); home=QVBoxLayout(self.home_panel); home.setContentsMargins(0,0,0,0); home.setSpacing(18)
         home.addStretch(1)
         welcome=QLabel('Tongyu，我帮你'); welcome.setObjectName('homeTitle'); welcome.setAlignment(Qt.AlignmentFlag.AlignCenter); home.addWidget(welcome)
@@ -743,9 +757,10 @@ class Window(QMainWindow):
         for title,prompt in [('创作文档','请帮我起草一份结构化工作方案。'),('分析数据','请制定一份数据分析计划。'),('代码开发','请帮我设计一个 Python 项目的实现方案。'),('科研调研','请帮我设计科研任务的调研和实验方案。'),('论文润色','请帮我润色下面的学术论文段落：')]:
             b=QPushButton(title); b.setObjectName('chip'); b.clicked.connect(lambda checked=False,t=prompt:self.input.setPlainText(t)); chips.addWidget(b)
         chips.addStretch(1); home.addLayout(chips); content.addWidget(self.home_panel,2)
-        self.output=MarkdownView(); self.output.setObjectName('conversation'); content.addWidget(self.output,5); self.output.hide()
-        composer=QFrame(); composer.setObjectName('composer'); composer.setMaximumWidth(800); composer.setSizePolicy(QSizePolicy.Policy.Expanding,QSizePolicy.Policy.Preferred)
-        comp=QVBoxLayout(composer); comp.setContentsMargins(14,11,14,10); comp.setSpacing(5)
+        self.output=MarkdownView(); self.output.setObjectName('conversation'); self.output.setMaximumWidth(READING_WIDTH); self.output.setMinimumWidth(0); self.output.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded); self.output.setSizePolicy(QSizePolicy.Policy.Expanding,QSizePolicy.Policy.Expanding)
+        self.reading_panel=QWidget(); reading=QHBoxLayout(self.reading_panel); reading.setContentsMargins(0,0,0,0); reading.setSpacing(0); reading.addStretch(1); reading.addWidget(self.output,100); reading.addStretch(1); content.addWidget(self.reading_panel,5); self.reading_panel.hide(); self.output.hide()
+        composer=QFrame(); composer.setObjectName('composer'); composer.setMaximumWidth(READING_WIDTH); composer.setSizePolicy(QSizePolicy.Policy.Expanding,QSizePolicy.Policy.Preferred)
+        comp=QVBoxLayout(composer); comp.setContentsMargins(13,9,13,9); comp.setSpacing(5)
         self.selection_strip=QWidget(); self.selection_strip.setStyleSheet('background:transparent;'); selection=QHBoxLayout(self.selection_strip); selection.setContentsMargins(0,0,0,0); selection.setSpacing(6)
         self.expert_box,self.expert_chip,self.remove_expert=self.make_context_chip(self.clear_expert,'移除专家')
         self.mode_box,self.mode_chip,_=self.make_context_chip(lambda:self.set_composer_mode('chat'),'恢复普通对话并清除所选能力')
@@ -754,36 +769,45 @@ class Window(QMainWindow):
         for box in (self.expert_box,self.mode_box,self.skill_box,self.query_box):selection.addWidget(box); box.hide()
         self.project_tools.composer_chip(selection)
         selection.addStretch(1); comp.addWidget(self.selection_strip); self.selection_strip.hide()
-        self.input=QPlainTextEdit(); self.input.setPlaceholderText('今天帮你做些什么？ 点击 + 添加专家、技能、连接器'); self.input.setFixedHeight(108); comp.addWidget(self.input)
+        self.input=AttachmentInput(self.workspace.attach_paths609); self.input.setPlaceholderText('今天帮你做些什么？ 可添加文件、专家、技能与连接器'); self.input.setFixedHeight(82); self.input.setTabChangesFocus(False); comp.addWidget(self.input)
         row=QHBoxLayout(); row.setSpacing(5)
         self.composer_plus=QPushButton(); self.composer_plus.setObjectName('composerPlus'); self.composer_plus.setFixedSize(34,34); self.composer_plus.setIcon(line_icon('plus',size=21)); self.composer_plus.setIconSize(QSize(21,21)); self.composer_plus.setAccessibleName('添加文件、专家、技能和连接器'); self.composer_plus.setToolTip('添加文件、专家、技能、连接器'); self.composer_plus.clicked.connect(lambda:self.open_composer_menu()); row.addWidget(self.composer_plus)
+        self.attach609=QPushButton('文件');self.attach609.setObjectName('chip');self.attach609.setIcon(line_icon('paperclip',size=18));self.attach609.setToolTip('上传文件用于当前任务');self.attach609.clicked.connect(lambda:self.workspace.attach_files609());row.addWidget(self.attach609)
         row.addStretch(1)
+        self.parallel607_chip=QPushButton('并行 3 ▾');self.parallel607_chip.setObjectName('chip');self.parallel607_chip.setToolTip('设置下一次协作任务的并行数与石化自动修复重试');self.parallel607_chip.clicked.connect(self.open_parallel607);row.addWidget(self.parallel607_chip)
         self._effort605=None;self._levels605=[]
         self.thinking605=QPushButton('模型默认 ▾');self.thinking605.setObjectName('thinkingChip');self.thinking605.setIcon(line_icon('thinking','#367fa8',18));self.thinking605.setIconSize(QSize(18,18));self.thinking605.setAccessibleName('思考模式');self.thinking605.setToolTip('控制当前普通对话的模型原生推理强度');self.thinking605.clicked.connect(self.open_thinking605);row.addWidget(self.thinking605)
         self.model_label=QPushButton('模型 ▾'); self.model_label.setObjectName('chip'); self.model_label.clicked.connect(self.open_model_menu); row.addWidget(self.model_label)
         self.send=QPushButton(); self.send.setAccessibleName('发送任务'); self.send.setIcon(line_icon('send','white',20)); self.send.setIconSize(QSize(20,20)); self.send.setObjectName('sendCircle'); self.send.setFixedSize(36,36); self.send.setToolTip('发送 (Ctrl+Enter)'); self.send.clicked.connect(self.send_message); row.addWidget(self.send); comp.addLayout(row)
         self.send_shortcut=QShortcut(QKeySequence('Ctrl+Return'),self.input); self.send_shortcut.setContext(Qt.ShortcutContext.WidgetShortcut); self.send_shortcut.activated.connect(self.send_message)
-        composer_group=QWidget(); composer_group.setMaximumWidth(800); cg=QVBoxLayout(composer_group); cg.setContentsMargins(0,0,0,0); cg.setSpacing(0); cg.addWidget(composer)
-        foot=QFrame(); foot.setObjectName('composerFoot'); fl=QHBoxLayout(foot); fl.setContentsMargins(10,4,12,6); fl.setSpacing(4)
+        composer_group=QWidget(); self._stream_composer682=composer_group;composer_group.setMaximumWidth(READING_WIDTH); cg=QVBoxLayout(composer_group); cg.setContentsMargins(0,0,0,0); cg.setSpacing(0); cg.addWidget(composer)
+        foot=QFrame(); foot.setObjectName('composerFoot'); fl=QHBoxLayout(foot); fl.setContentsMargins(8,3,8,2); fl.setSpacing(3)
         self.workspace.footer(fl); self.project_tools.footer(fl); fl.addStretch(1)
         self.continue605=QPushButton('继续生成');self.continue605.setObjectName('continue605');self.continue605.clicked.connect(self.resume605);fl.addWidget(self.continue605);self.continue605.hide()
         hint=QLabel('云端执行'); hint.setObjectName('muted'); fl.addWidget(hint); cg.addWidget(foot)
-        center=QHBoxLayout(); center.addStretch(1); center.addWidget(composer_group,10); center.addStretch(1); content.addLayout(center)
+        center=QHBoxLayout(); center.setContentsMargins(0,0,0,0); center.setSpacing(0); center.addStretch(1); center.addWidget(composer_group,100); center.addStretch(1); content.addLayout(center)
         self.suggestions=QWidget(); self.suggestions.setMaximumWidth(800); suggestions=QVBoxLayout(self.suggestions); suggestions.setContentsMargins(0,20,0,0); suggestions.setSpacing(9)
         for text in ['整理资料并生成研究报告','设计一个基于 PyTorch 的实验方案','制定 Python 项目测试计划','优化一段英文论文的学术表达']:
             b=QPushButton(text+'  ↗'); b.setObjectName('quickTask'); b.clicked.connect(lambda checked=False,t=text:self.input.setPlainText(t)); suggestions.addWidget(b,alignment=Qt.AlignmentFlag.AlignLeft)
         srow=QHBoxLayout(); srow.addStretch(1); srow.addWidget(self.suggestions,10); srow.addStretch(1); content.addLayout(srow)
         self.workspace.chat_actions(content)
         self.home_spacer=QWidget(); self.home_spacer.setStyleSheet('background:transparent'); content.addWidget(self.home_spacer,3)
+        context_row=QHBoxLayout();context_row.addStretch(1);self.context660_btn=self.button(context_row,'上下文 / 记忆',self.manage_context660);self.context660_btn.setObjectName('flat');content.addLayout(context_row)
         self.detail=QLabel('内容由 AI 生成，请核实重要信息'); self.detail.setObjectName('muted'); self.detail.setAlignment(Qt.AlignmentFlag.AlignCenter); content.addWidget(self.detail)
         self.task_tabs.addTab(body,'对话')
         task_page=QWidget(); task_layout=QVBoxLayout(task_page); task_layout.setContentsMargins(28,22,28,18); task_layout.setSpacing(10)
         top=QHBoxLayout(); title=QLabel('协作任务'); title.setObjectName('sectionTitle'); top.addWidget(title); top.addStretch(1); self.button(top,'历史任务',self.recent_tasks); self.button(top,'返回对话',self.return_chat); task_layout.addLayout(top)
-        self.task_subject=QLabel('等待任务提交'); self.task_subject.setTextFormat(Qt.TextFormat.PlainText); self.task_subject.setObjectName('cardTitle'); self.task_subject.setWordWrap(True); self.task_subject.setMaximumHeight(52); task_layout.addWidget(self.task_subject)
-        self.task_summary=QLabel('尚未选择任务'); self.task_summary.setObjectName('muted'); task_layout.addWidget(self.task_summary)
-        bar=QHBoxLayout(); self.button(bar,'高级任务设置',lambda:self.advanced_panel.setVisible(not self.advanced_panel.isVisible())); bar.addStretch(1); self.task_cancel=self.button(bar,'取消任务',self.cancel_task); task_layout.addLayout(bar)
+        self.task_subject=QLabel('等待任务提交'); self.task_subject.setTextFormat(Qt.TextFormat.PlainText); self.task_subject.setObjectName('cardTitle'); self.task_subject.setWordWrap(True); self.task_subject.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Preferred); task_layout.addWidget(self.task_subject)
+        self.task_summary=QLabel('尚未选择任务'); self.task_summary.setObjectName('muted');self.task_summary.setWordWrap(True);task_layout.addWidget(self.task_summary)
+        bar=QHBoxLayout(); self.button(bar,'高级任务设置',lambda:self.advanced_panel.setVisible(not self.advanced_panel.isVisible())); bar.addStretch(1); self.reauth681_btn=self.button(bar,'恢复登录并监控',self.reauth_monitor681);self.reauth681_btn.hide(); self.retry607_btn=self.button(bar,'从失败节点续跑',self.retry_research607);self.retry607_btn.setObjectName('primary');self.retry607_btn.hide(); self.pause660_btn=self.button(bar,'暂停',self.pause_task660);self.pause660_btn.hide();self.resume660_btn=self.button(bar,'继续 / 重试',self.resume_task660);self.resume660_btn.hide();self.task_context660_btn=self.button(bar,'工作记忆',self.inspect_task_context660);self.task_cancel=self.button(bar,'取消任务',self.cancel_task); task_layout.addLayout(bar)
         self.advanced_panel=QFrame(); self.advanced_panel.setObjectName('card'); advanced=QVBoxLayout(self.advanced_panel); advanced.setContentsMargins(13,11,13,11)
         info=QLabel('云端协作任务 · 已授权工作区 / 飞书可启用按需工具'); info.setWordWrap(True); info.setObjectName('muted'); advanced.addWidget(info)
+        parallel_row=QHBoxLayout();parallel_row.setSpacing(10)
+        parallel_row.addWidget(QLabel('最大并行智能体'))
+        self.parallel607_spin=QSpinBox();self.parallel607_spin.setRange(1,10);self.parallel607_spin.setValue(3);self.parallel607_spin.setSuffix(' 位');self.parallel607_spin.valueChanged.connect(self.update_parallel607);parallel_row.addWidget(self.parallel607_spin)
+        parallel_row.addWidget(QLabel('石化自动修复重试'))
+        self.retries607_spin=QSpinBox();self.retries607_spin.setRange(0,5);self.retries607_spin.setValue(3);self.retries607_spin.setSuffix(' 次');parallel_row.addWidget(self.retries607_spin);parallel_row.addStretch(1);advanced.addLayout(parallel_row)
+        cap607=QLabel('仅对下次提交生效；石化流程的三条研究分支最多同时执行 3 位。模型网关的共享限流不变。');cap607.setObjectName('muted');cap607.setWordWrap(True);advanced.addWidget(cap607)
         self.task_input=QPlainTextEdit(); self.task_input.setPlaceholderText('描述交给专家团的任务'); self.task_input.setMaximumHeight(98); advanced.addWidget(self.task_input)
         controls=QHBoxLayout(); self.task_team=QComboBox(); self.task_team.addItem('自动团队编排',None); controls.addWidget(self.task_team,2)
         self.task_skill=QComboBox(); self.task_skill.addItem('不指定技能',None); controls.addWidget(self.task_skill,1); self.button(controls,'刷新能力',self.load_features)
@@ -791,19 +815,61 @@ class Window(QMainWindow):
         self.task_library=QLineEdit(); self.task_library.setPlaceholderText('可选：资料库检索关键词（显式授权）'); advanced.addWidget(self.task_library)
         task_row=QHBoxLayout(); self.task_id_input=QLineEdit(); self.task_id_input.setPlaceholderText('已有任务 ID'); task_row.addWidget(self.task_id_input,1)
         self.task_refresh=self.button(task_row,'查询',self.query_task); self.task_recent=self.button(task_row,'最近任务',self.recent_tasks); advanced.addLayout(task_row); task_layout.addWidget(self.advanced_panel); self.advanced_panel.hide()
-        split=QSplitter(Qt.Orientation.Horizontal); split.setChildrenCollapsible(False)
-        result_card=QFrame(); result_card.setObjectName('card'); rv=QVBoxLayout(result_card); h=QLabel('执行结果'); h.setObjectName('cardTitle'); rv.addWidget(h); self.task_output=MarkdownView(); self.task_output.setObjectName('conversation'); rv.addWidget(self.task_output,1); split.addWidget(result_card)
-        details_card=QFrame(); details_card.setObjectName('card'); details_card.setMinimumWidth(245); dv=QVBoxLayout(details_card); h=QLabel('协作步骤'); h.setObjectName('cardTitle'); dv.addWidget(h); self.step_list=QListWidget(); self.step_list.setObjectName('recent'); self.step_list.setMinimumHeight(100); dv.addWidget(self.step_list,2)
-        self.step_detail=MarkdownView(); self.step_detail.setObjectName('conversation'); dv.addWidget(self.step_detail,3); self.step_list.currentItemChanged.connect(self.show_step_detail); split.addWidget(details_card); split.setStretchFactor(0,3); split.setStretchFactor(1,2); task_layout.addWidget(split,1)
+        split=QSplitter(Qt.Orientation.Horizontal); split.setChildrenCollapsible(False);self.split660=split
+        result_card=QFrame(); result_card.setObjectName('card'); rv=QVBoxLayout(result_card); h=QLabel('任务成果'); h.setObjectName('cardTitle'); rh=QHBoxLayout();rh.addWidget(h,1);self.report_export606=QPushButton('导出结果 .md');self.report_export606.setObjectName('flat');self.report_export606.setEnabled(False);self.report_export606.clicked.connect(self.export_report606);rh.addWidget(self.report_export606);self.panel660_btn=self.button(rh,'收起专家面板',self.toggle_experts660);rv.addLayout(rh); self.task_output=MarkdownView(); self.task_output.setObjectName('conversation'); self.task_output.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded);rv.addWidget(self.task_output,1); self.clarify660=QPlainTextEdit();self.clarify660.setPlaceholderText('在这里补充专家需要的信息；将继续同一个任务。');self.clarify660.setMaximumHeight(120);rv.addWidget(self.clarify660);self.clarify660.hide();self.clarify_submit660=self.button(rv,'提交补充信息并继续',self.resume_task660);self.clarify_submit660.setObjectName('primary');self.clarify_submit660.hide();split.addWidget(result_card)
+        details_card=QFrame();self.details660=details_card; details_card.setObjectName('card'); details_card.setMinimumWidth(265); dv=QVBoxLayout(details_card); h=QLabel('协作步骤'); h.setObjectName('cardTitle'); dv.addWidget(h); self.step_list=QListWidget(); self.step_list.setObjectName('recent'); self.step_list.setMinimumHeight(100);self.step_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff);self.step_list.setTextElideMode(Qt.TextElideMode.ElideRight);self.step_list.setStyleSheet('QListWidget::item { min-height:31px; padding:5px 7px; border-radius:6px; }'); dv.addWidget(self.step_list,2)
+        activity_head=QHBoxLayout();activity_head.setSpacing(8)
+        activity_title=QLabel('实时执行轨迹');activity_title.setObjectName('cardTitle');activity_head.addWidget(activity_title,1)
+        self.activity_all608=QCheckBox('全部智能体');self.activity_all608.setChecked(True);activity_head.addWidget(self.activity_all608)
+        self.activity_follow608=QCheckBox('自动滚动');self.activity_follow608.setChecked(True);activity_head.addWidget(self.activity_follow608);dv.addLayout(activity_head)
+        self.activity_tabs608=QTabBar();self.activity_tabs608.setObjectName('activityTabs608');self.activity_tabs608.setExpanding(True);self.activity_tabs608.setDrawBase(False)
+        for title in ('全部过程','运行日志','思考过程','实际输出'):self.activity_tabs608.addTab(title)
+        self.activity_tabs608.setCurrentIndex(3)
+        self.activity_tabs608.setStyleSheet('QTabBar::tab { background:#edf4f8; color:#526f80; padding:7px 9px; border:1px solid #d7e6ef; margin-right:2px; border-radius:6px; } QTabBar::tab:selected { background:#d6ebf7; color:#174d70; font-weight:600; } QTabBar::tab:hover { background:#e0eff7; }')
+        dv.addWidget(self.activity_tabs608)
+        self.step_detail=TraceView674();self.step_detail.setObjectName('conversation');self.step_detail.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff);dv.addWidget(self.step_detail,3)
+        trace_footer=QHBoxLayout();self.activity_hint608=QLabel('实时轻量预览 · 完整轨迹保存在 Brain');self.activity_hint608.setObjectName('muted');self.activity_hint608.setWordWrap(True);trace_footer.addWidget(self.activity_hint608,1)
+        self.trace_export674=QPushButton('导出轨迹');self.trace_export674.setObjectName('flat');self.trace_export674.setToolTip('导出当前任务截至点击时的全部云端事件（JSONL）');self.trace_export674.clicked.connect(self.export_trace674);trace_footer.addWidget(self.trace_export674);dv.addLayout(trace_footer)
+        self._activity_task608=None
+        self.step_list.currentItemChanged.connect(self.show_step_detail)
+        self.step_list.itemClicked.connect(self.select_activity_step608)
+        self.activity_tabs608.currentChanged.connect(self.refresh_activity608)
+        self.activity_all608.toggled.connect(self.refresh_activity608)
+        self.activity_follow608.toggled.connect(self.refresh_activity608)
+        split.addWidget(details_card);split.setStretchFactor(0,7);split.setStretchFactor(1,3);split.setSizes([730,330]);task_layout.addWidget(split,1)
         self.workspace.task_actions(task_layout)
         self.project_tools.actions(task_layout)
         self.task_tabs.addTab(task_page,'团队协作')
+        self.task_tabs.currentChanged.connect(self.activity_visibility674)
+        self.work_pages.currentChanged.connect(self.activity_visibility674)
         local_page=QWidget(); local_layout=QVBoxLayout(local_page); local_layout.setContentsMargins(26,20,26,18)
         top=QHBoxLayout(); title=QLabel('本地工具'); title.setObjectName('sectionTitle'); top.addWidget(title); top.addStretch(1); self.button(top,'返回对话',self.return_chat); local_layout.addLayout(top)
         local_info=QLabel('仅支持单次授权读取 UTF-8 文本（最大 64 KiB）。确认后通过临时设备 WebSocket 返回当前账号的 Brain，不调用模型。离线演示不上传。'); local_info.setWordWrap(True); local_layout.addWidget(local_info)
         self.local_read=self.button(local_layout,'选择文本文件并联调',self.read_local); self.local_read.setObjectName('primary'); self.local_output=QPlainTextEdit(); self.local_output.setReadOnly(True); local_layout.addWidget(self.local_output,1)
         self.task_tabs.addTab(local_page,'本地工具')
         self.build_feature_pages(); self.pages.addWidget(self.chat_page)
+
+    def execution_options607(self):
+        return {'max_parallel_agents':self.parallel607_spin.value(),'max_retries':self.retries607_spin.value()}
+
+    def update_parallel607(self,value):
+        self.parallel607_chip.setText(f'并行 {value} ▾')
+
+    def open_parallel607(self):
+        dialog=QDialog(self);dialog.setWindowTitle('多智能体执行设置');dialog.setMinimumWidth(420)
+        layout=QVBoxLayout(dialog);layout.setContentsMargins(22,20,22,18);layout.setSpacing(12)
+        title=QLabel('协作任务设置');title.setObjectName('sectionTitle');layout.addWidget(title)
+        intro=QLabel('优先使用满足依赖的研究岗位，并行数量不等于模型同时请求数。');intro.setWordWrap(True);intro.setObjectName('muted');layout.addWidget(intro)
+        form=QFormLayout();form.setSpacing(12)
+        parallel=QSpinBox();parallel.setRange(1,10);parallel.setValue(self.parallel607_spin.value());parallel.setSuffix(' 位');form.addRow('最大并行数',parallel)
+        retries=QSpinBox();retries.setRange(0,5);retries.setValue(self.retries607_spin.value());retries.setSuffix(' 次');form.addRow('石化自动修复重试',retries);layout.addLayout(form)
+        detail=QLabel();detail.setWordWrap(True);detail.setObjectName('muted')
+        def refresh(*args):
+            detail.setText(f'石化三研究分支：最多 {min(parallel.value(),3)} 位同时运行。\n规划输出最多尝试 {retries.value()+1} 次（含首次）。\n设置用于下一个任务，不会改动已提交的任务。')
+        parallel.valueChanged.connect(refresh);retries.valueChanged.connect(refresh);refresh();layout.addWidget(detail)
+        buttons=QDialogButtonBox(QDialogButtonBox.StandardButton.Ok|QDialogButtonBox.StandardButton.Cancel);buttons.button(QDialogButtonBox.StandardButton.Ok).setText('保存设置');buttons.button(QDialogButtonBox.StandardButton.Cancel).setText('取消');buttons.button(QDialogButtonBox.StandardButton.Ok).setObjectName('primary');buttons.accepted.connect(dialog.accept);buttons.rejected.connect(dialog.reject);layout.addWidget(buttons)
+        if dialog.exec()==QDialog.DialogCode.Accepted:
+            self.parallel607_spin.setValue(parallel.value());self.retries607_spin.setValue(retries.value())
 
     def update_home_highlight(self,index):
         self.new.setProperty('active',index==0); self.new.style().unpolish(self.new); self.new.style().polish(self.new)
@@ -812,7 +878,15 @@ class Window(QMainWindow):
         self.nav.blockSignals(True); self.nav.setCurrentRow(-1); self.nav.blockSignals(False)
 
     def return_chat(self):
-        self.clear_navigation(); self.work_pages.setCurrentIndex(0); self.task_tabs.setCurrentIndex(0);self.repaint_recent()
+        self.clear_navigation(); self.work_pages.setCurrentIndex(0); self.task_tabs.setCurrentIndex(0)
+        if self._history683.pending and self._history683.target!=('session',self.session_id):self.cancel_history683()
+        live=self._live_chat683
+        if live and self.session_id==live.sid:
+            self.show_live_chat683(live)
+        elif self.session_id and self._chat_render_dirty683==self.session_id:
+            self._chat_render_dirty683=None;self.render_conversation();self.update_continue605()
+            self.detail.setText(self._chat_detail683.get(self.session_id,'云端会话历史'))
+        self.repaint_recent()
 
     def open_new_task(self):
         if self.busy or not self.logged_in:return
@@ -925,6 +999,19 @@ class Window(QMainWindow):
         base=str(self.client.api.http.base_url).rstrip('/')
         QDesktopServices.openUrl(QUrl(base+'/studio600'))
 
+    def open_lake611(self):
+        if not self.logged_in or not self.client.api or getattr(self.client.api,'is_demo',False):
+            self.statusBar().showMessage('请先登录真实 Brain 账号。');return
+        self.submit('lake611_status',lambda:self.client.api._request('GET','/api/lake611/status'),'读取数据湖授权与同步状态…')
+
+    def show_lake611(self,data):
+        from .lake_ui611 import open_center
+        action=open_center(self,data,session_id=self.session_id,task_id=self.task_id,request_id=getattr(self,'_lake611_feedback_request',None))
+        if not action:return
+        path,method,body=action
+        name='lake611_status' if method=='GET' else 'lake611_saved'
+        self.submit(name,lambda:self.client.api._request(method,path,**({'json':body} if body is not None else {})),'正在读取或提交当前账号的数据湖设置…')
+
     def show_discover_menu(self):
         menu=QMenu(self)
         menu.addAction('项目任务 / 团队协作',self.open_team_task)
@@ -933,28 +1020,23 @@ class Window(QMainWindow):
         menu.addAction('技能中心',lambda:self.open_capability_market('skill'))
         menu.addAction('模型管理',lambda:self.open_model_menu(True))
         menu.addAction('工作流中心',self.open_studio600)
+        menu.addAction('数据湖管理中心',self.open_lake611)
         menu.addSeparator()
         for label in ['我的邮箱（待接入）','云文档（待接入）','自定义菜单（待接入）']:
             menu.addAction(label).setEnabled(False)
         menu.exec(self.discover_button.mapToGlobal(self.discover_button.rect().topRight()))
 
     def set_home(self,home):
-        self.home_panel.setVisible(home); self.output.setVisible(not home); self.heading.setVisible(not home)
+        self.home_panel.setVisible(home); self.reading_panel.setVisible(not home); self.output.setVisible(not home); self.heading.setVisible(not home)
         self.suggestions.setVisible(home); self.home_spacer.setVisible(home)
 
+    def flush_chat_preview682(self):
+        text=''.join(self._pending_delta682);self._pending_delta682.clear()
+        if text and self.chat_visible683():self.output.append_chat_delta(text)
+
     def render_conversation(self):
-        parts=[]
-        for msg in self._messages:
-            who='你' if msg['role']=='user' else 'Tongyu'
-            # Message content remains untrusted Markdown. No resource or link execution.
-            content=msg['content']
-            if msg['role']=='user' and content.endswith('[/Tongyu local workspace]') and '\n\n[Tongyu local workspace]\n' in content:
-                content=content.split('\n\n[Tongyu local workspace]\n',1)[0]+'\n\n> 已发送本次授权的工作区文本（随云端会话保存）。'
-            if msg.get('finish_reason') in ('length','interrupted','cancelled'):
-                reasons={'length':'达到模型原生输出上限','interrupted':'生成连接中断','cancelled':'生成已中止'}
-                content+='\n\n> '+reasons[msg['finish_reason']]+' · 已保留部分回答，可继续生成。'
-            parts.append('### '+who+'\n\n'+content)
-        self.output.render('\n\n---\n\n'.join(parts),follow=True)
+        self._pending_delta682.clear()
+        self.output.render_chat(display_turns(self._messages),follow=True)
 
     def assistant_send(self):
         text=self.assistant_input.toPlainText().strip()
@@ -985,20 +1067,20 @@ class Window(QMainWindow):
         self.capability_tabs=QTabWidget(); self.capability_tabs.setIconSize(QSize(21,21));self.capability_tabs.tabBar().setStyleSheet('QTabBar::tab{font-size:18px;padding:10px 15px;border:0;} QTabBar::tab:selected{font-weight:700;color:#153648;border:0;}'); l.addWidget(self.capability_tabs,1)
         page=QWidget(); v=QVBoxLayout(page); v.setContentsMargins(0,8,0,0); v.setSpacing(10)
         tool_panel=QWidget(); tools=QHBoxLayout(tool_panel); tools.setContentsMargins(0,0,0,0); tools.setSpacing(7)
-        self.expert_search=QLineEdit(); self.expert_search.setPlaceholderText('搜索专家'); self.expert_search.setFixedWidth(180); tools.addWidget(self.expert_search); self.button(tools,'我的专家',self.open_my_experts); self.button(tools,'刷新',self.load_features)
+        self.expert_search=QLineEdit(); self.expert_search.setPlaceholderText('搜索专家'); self.expert_search.setMinimumWidth(80);self.expert_search.setMaximumWidth(180); tools.addWidget(self.expert_search); self.button(tools,'我的专家',self.open_my_experts); self.button(tools,'刷新',self.load_features)
         self.capability_tabs.setCornerWidget(tool_panel,Qt.Corner.TopRightCorner)
         self.capability_tabs.currentChanged.connect(lambda index:tool_panel.setVisible(index==0))
         
         self.expert_stack=QStackedWidget();v.addWidget(self.expert_stack,1)
         market_page=QWidget();v=QVBoxLayout(market_page);v.setContentsMargins(0,0,0,0);self.expert_stack.addWidget(market_page)
-        hero=QWidget(); hero_layout=QVBoxLayout(hero); hero_layout.setContentsMargins(0,0,0,0); hero_layout.addLayout(hero_cards(self,line_icon)); v.addWidget(hero)
+        hero=QWidget(); hero_layout=QVBoxLayout(hero); hero_layout.setContentsMargins(0,0,0,0); hero_layout.addWidget(hero_cards(self,line_icon)); v.addWidget(hero)
         self.expert_tabs=QTabWidget(); v.addWidget(self.expert_tabs,1)
         self.expert_tabs.currentChanged.connect(lambda index:hero.setVisible(index in (0,1)))
         w=QWidget(); vl=QVBoxLayout(w); vl.setContentsMargins(0,6,0,0); vl.setSpacing(8)
-        filters=QHBoxLayout(); self.market_filters=[]
+        filters=QGridLayout(); self.market_filters=[]
         for name in ['全部','科研学习','技术工程','协同办公','数据分析','运维管理','综合事务']:
-            b=QPushButton(name); b.setObjectName('chip'); b.setCheckable(True); b.setChecked(name=='全部'); b.clicked.connect(lambda checked=False,n=name:self.change_market_category(n)); self.market_filters.append((name,b)); filters.addWidget(b)
-        filters.addStretch(1); expert_sort=QComboBox(); expert_sort.addItems(['综合','名称','目录版本']); filters.addWidget(expert_sort); vl.addLayout(filters)
+            b=QPushButton(name); b.setObjectName('chip'); b.setCheckable(True); b.setChecked(name=='全部'); b.clicked.connect(lambda checked=False,n=name:self.change_market_category(n)); self.market_filters.append((name,b)); n=len(self.market_filters)-1;filters.addWidget(b,n//4,n%4)
+        expert_sort=QComboBox(); expert_sort.addItems(['综合','名称','目录版本']); filters.addWidget(expert_sort,1,3); vl.addLayout(filters)
         self.expert_list=MarketGrid(self.select_public_profile,self.show_profile_details); vl.addWidget(self.expert_list,1); self.expert_tabs.addTab(w,'专家'); expert_sort.currentTextChanged.connect(self.expert_list.set_sort)
         self.team_list=MarketGrid(self.select_public_profile,self.show_profile_details); self.expert_tabs.addTab(self.team_list,'专家团'); self.expert_tabs.setStyleSheet('QTabBar::tab{font-size:15px;padding:10px 14px;} QTabBar::tab:selected{border-bottom:0;color:#17394b;font-weight:700;}')
         w=QWidget(); vl=QVBoxLayout(w); vl.setContentsMargins(0,8,0,0); self.employee_list=CardList(); vl.addWidget(self.employee_list,1)
@@ -1061,6 +1143,7 @@ class Window(QMainWindow):
         # 6. Profile.
         l=self.feature_page('个人设置 · 记忆与数据','导出当前账号的交互、任务计划、员工步骤及执行轨迹。仅限授权个人使用；模型未开放的内部推理不会被伪造。')
         self.button(l,'模型管理',lambda:self.open_model_menu(True))
+        self.button(l,'数据湖授权与同步',self.open_lake611)
         self.button(l,'导出个人数据（JSONL）',self.export_personal).setObjectName('primary')
         l.addWidget(QLabel('账号与设备')); self.disconnect_button=self.button(l,'断开连接',self.disconnect); self.logout_button=self.button(l,'退出登录',self.logout); l.addStretch(1)
         # Skills remain a separate primary market tab.
@@ -1110,7 +1193,15 @@ class Window(QMainWindow):
         QMessageBox.information(self,'权限','当前版本的专家协作在云端完成文本任务。不会自动执行本地命令。需要本地文件内容时请通过资料库或本地工具明确授权。')
 
     def open_task_history(self):
-        if self.busy or not self.logged_in:return
+        if not self.logged_in:return
+        if self._live_chat683 or self._history683.pending:
+            tasks=[r for r in self.recent_state.rows() if r['kind']=='task']
+            if not tasks:return
+            labels=[f"{r['id']} · {r['title']}" for r in tasks]
+            choice,ok=QInputDialog.getItem(self,'协作任务记录','选择已有任务（当前对话继续生成）',labels,0,False)
+            if ok:self.open_history('task',choice.split(' · ',1)[0])
+            return
+        if self.busy:return
         self.clear_navigation(); self.work_pages.setCurrentIndex(0); self.task_tabs.setCurrentIndex(1)
         if self._monitor_id:self.task_id_input.setText(self._monitor_id);self.query_task()
         else:self.recent_tasks()
@@ -1179,10 +1270,12 @@ class Window(QMainWindow):
         if QMessageBox.question(self,'新建专业任务','数字员工任务将独立执行，不会自动读取本会话的历史。保留当前输入并开启新任务？')!=QMessageBox.StandardButton.Yes:return False
         draft=self.input.toPlainText(); workspace=getattr(self,'workspace',None); state=workspace.state() if workspace else None
         selected,skill,query,mode,feishu=self._chosen_expert,self._composer_skill,self._composer_query,self._composer_mode,self.project_tools.feishu
+        joint=self.project_tools.joint_requested609()
         self.start_draft(); self.input.setPlainText(draft)
         self._chosen_expert,self._composer_skill,self._composer_query,self._composer_mode=selected,skill,query,mode
         self.project_tools.feishu=feishu;self.project_tools.update_attachment()
         if workspace:workspace.restore_state(state)
+        self.project_tools.set_joint609(joint)
         return True
 
     def select_inline_profile(self, profile):
@@ -1215,7 +1308,8 @@ class Window(QMainWindow):
 
     def clear_composer_options(self):
         self._chosen_expert=None; self._composer_skill=None; self._composer_query=None; self._composer_mode='chat'; self.update_expert_chip()
-        if getattr(self,'project_tools',None):self.project_tools.clear_connector()
+        if getattr(self,'project_tools',None):
+            self.project_tools.clear_connector();self.project_tools.clear_joint609()
 
     def select_composer_connector(self, connector):
         current=self._composer_connectors.get(connector['id'])
@@ -1250,9 +1344,12 @@ class Window(QMainWindow):
                     idx=combo.findData(value); combo.setCurrentIndex(idx); combo.setProperty('staleSelection',value if idx<0 else None)
                 self.task_library.setText(self._composer_query or '')
             self.open_team_task()
+        elif key=='attach609':self.workspace.attach_files609()
+        elif key=='folder609':self.workspace.add_group(False)
+        elif key=='joint609':self.project_tools.enable_joint609()
         elif key=='workspace-file':
             if self.workspace.group:self.workspace.choose_files()
-            else:self.workspace.open_popup()
+            else:self.workspace.attach_files609()
         elif key=='import':self.import_note()
         elif key=='library':self.open_library()
 
@@ -1300,6 +1397,8 @@ class Window(QMainWindow):
             if not current:
                 QMessageBox.warning(self,'专家','所选专家已不可用，请重新选择。不会改为自动编排。');return
             options['team_id' if current['kind']=='team' else 'employee_id']=current['id']; name=current['name']
+        if options.get('employee_id') in CUSTOMER670_IDS or options.get('team_id') in CUSTOMER670_IDS:
+            self.submit_customer671(text,options,name,True);return
         skill=self._composer_skill; query=self._composer_query
         if skill:
             if skill['id'] not in self._composer_skills:QMessageBox.warning(self,'技能','所选技能已不可用，请重新选择。');return
@@ -1307,12 +1406,17 @@ class Window(QMainWindow):
         if query:
             if self._composer_connectors.get('library.search',{}).get('status')!='available':QMessageBox.warning(self,'连接器','资料检索不可用，请重新选择。');return
             options['library_query']=query
-        if getattr(self,'project_tools',None) and self.project_tools.start(text,options,name):return
+        if (options.get('employee_id') in RESEARCH606 or options.get('team_id') in RESEARCH606) and (query or self.project_tools.feishu or getattr(self.workspace,'output_only',False)):
+            QMessageBox.warning(self,'行业联合研究','请移除飞书/私人资料库检索，并将工作区切换为读取模式；本地资料可独立授权后参与联合研究。');return
+        exec_options=self.execution_options607()
+        if getattr(self,'project_tools',None) and self.project_tools.start(text,{**options,**exec_options},name):return
         if not options and self._composer_mode!='auto':return
         if self.task_active or self.poll_inflight:
             QMessageBox.information(self,'任务','已有监控中的协作任务，请查看或取消后再提交。');return
         api=self.client.api
         detail=('\n技能：'+skill['name'] if skill else '')+('\n资料检索：'+query if query else '')
+        if options.get('employee_id') in RESEARCH606 or options.get('team_id') in RESEARCH606:
+            detail+='\n公开检索会将模型生成的公开搜索词发送至外部搜索服务；请确认产品及研究范围可公开。'
         if QMessageBox.question(self,'确认任务','交给「'+name+'」执行？\n当前为云端协作任务。'+detail)!=QMessageBox.StandardButton.Yes:return
         workspace=getattr(self,'workspace',None)
         prepared=workspace.prepare(text) if workspace else (text,None)
@@ -1321,8 +1425,43 @@ class Window(QMainWindow):
         if workspace:workspace.begin_job(context)
         self._pending_profile_name=name;self._pending_task_title=text;self._pending_task_source='task'
         self.task_subject.setText(name+' · '+text[:90]); self.task_input.setPlainText(text)
-        self.submit('task_submit',lambda:api.create_job(wire,**options),'正在提交专业任务…')
+        self.submit('task_submit',lambda:api.create_job(wire,**options,**exec_options),'正在提交专业任务…')
         self.input.clear(); self.clear_composer_options()
+
+    def submit_customer671(self,text,options,name,from_composer):
+        if self.busy or not self.logged_in:return
+        if self.task_active or self.poll_inflight:
+            QMessageBox.information(self,'任务','已有监控中的协作任务，请查看或取消后再提交。');return
+        if getattr(self.client.api,'is_demo',False):
+            QMessageBox.information(self,'企业研判','请连接正式 Brain 后使用文件驱动企业研判。');return
+        from .customer671 import extract_group
+        ws=self.workspace;group=dict(ws.group) if ws.group and not ws.output_only else None
+        files=list(ws.files) if group else []
+        settings={**options,**self.execution_options607()}
+        extras=bool(self._composer_skill or self._composer_query or self.project_tools.feishu or (not from_composer and (self.task_skill.currentData() or self.task_library.text().strip())))
+        # Explicit files are processed automatically; do not scan the entire
+        # default Desktop group unless the user actually requests a folder.
+        scan_folder=bool(re.search(r'目录|文件夹|工作区|整个分组',text))
+        self.submit('customer671_extract',lambda:(text,settings,name,from_composer,group,extras,extract_group(group if files or scan_folder else None,files)),'正在从选定附件提取企业名单…')
+
+    def customer671_ready(self,result):
+        text,settings,name,from_composer,group,extras,extracted=result
+        if not self.logged_in or self.task_active or self.poll_inflight:return
+        from .customer671 import automatic_names
+        companies=automatic_names(extracted,text)
+        if companies:
+            origin='（字段模板示例名称，仍需公开核验）' if not extracted.names else ''
+            self.statusBar().showMessage(f'已自动识别 {len(companies)} 家候选企业{origin}，正在提交研判。')
+        else:
+            self.statusBar().showMessage('附件未识别到企业名称，将根据正文继续规划。')
+        api=self.client.api
+        from .workspace import RunContext,safe_root
+        ctx=RunContext(group['id'],safe_root(group['root']),group['name'],(),False,text) if group else None
+        self.workspace.begin_job(ctx)
+        self._pending_profile_name=name;self._pending_task_title=text;self._pending_task_source='workspace' if group else 'task'
+        self.task_subject.setText(name+' · '+text[:90]);self.task_input.setPlainText(text)
+        self.submit('task_submit',lambda:api.create_job(text,customer_companies=companies,**settings),'正在提交企业研判任务…')
+        if from_composer:self.input.clear();self.clear_composer_options()
 
     def choose_team(self,aid):
         idx=self.task_team.findData(aid)
@@ -1368,11 +1507,13 @@ class Window(QMainWindow):
         agents=result['agents']; caps=result['caps']; names={a['id']:a['name'] for a in agents}; self._agent_names=names
         self.fill_cards(self.employee_list,[a for a in agents if a.get('scope','private')=='private'],lambda a:a['prompt'],lambda a:'私人专家 · '+('已启用' if a['enabled'] else '已停用'))
         cards=public_expert_cards(caps.get('experts',[]),caps.get('teams',[]))
-        teams=[{**t,'kind':'team','category':TEAM_EXPERT_PROFILES.get(t['id'],('其他专家团',''))[0],
-                'description':TEAM_EXPERT_PROFILES.get(t['id'],('','多岗位协作，按任务动态规划'))[1]} for t in caps.get('teams',[])]
+        teams=[{**t,'kind':'team','category':team_profile(t['id'])[0],
+                'description':team_profile(t['id'])[1]} for t in caps.get('teams',[])]
         featured=[a for a in cards if a['kind']=='team']
         basic=[a for a in cards if a['kind']=='agent' and a.get('enabled',True)]
         self.cache_composer_catalog(agents,caps)
+        basic.sort(key=lambda a:0 if a['id'] in RESEARCH606 else 1)
+        teams.sort(key=lambda t:0 if t['id'] in RESEARCH606 else 1)
         self.expert_list.set_profiles([dict(a,category=expert_category(a)) for a in basic],names)
         self.team_list.set_profiles(teams,names)
         self.basic_list.set_profiles(basic,names)
@@ -1416,7 +1557,8 @@ class Window(QMainWindow):
         if not a or not a['enabled'] or not task or self.busy: return
         if QMessageBox.question(self,'确认','将任务交给该助理（正式环境消耗模型额度）？')!=QMessageBox.StandardButton.Yes: return
         self._pending_profile_name=a['name'];self._pending_task_title=task;self._pending_task_source='task'
-        self.submit('task_submit',lambda:self.client.api.create_job(task,employee_id=a['id']),'提交专家任务…')
+        exec_options=self.execution_options607()
+        self.submit('task_submit',lambda:self.client.api.create_job(task,employee_id=a['id'],**exec_options),'提交专家任务…')
 
     def copy_basic_expert(self, profile):
         current=self._catalog_profiles.get(('agent',profile['id']))
@@ -1449,7 +1591,8 @@ class Window(QMainWindow):
         if aid and team:
             QMessageBox.warning(self,'定时任务','请选择一个专家或专家团，不能同时指定。');return
         if QMessageBox.question(self,'确认','服务端到期将执行一次任务（正式环境消耗模型额度），继续？')!=QMessageBox.StandardButton.Yes:return
-        self.mutate_refresh(lambda api:api.create_schedule(task,delay,aid,team_id=team),'创建定时任务')
+        exec_options=self.execution_options607()
+        self.mutate_refresh(lambda api:api.create_schedule(task,delay,aid,team_id=team,**exec_options),'创建定时任务')
 
     def cancel_schedule(self):
         a=self.item_data(self.schedule_list)
@@ -1469,11 +1612,19 @@ class Window(QMainWindow):
         if a:self.submit('note_view',lambda:self.client.api.note(a['id']),'读取个人资料…')
 
     def import_note(self):
-        self.show_personal_library()
-        path,_=QFileDialog.getOpenFileName(self,'选择 UTF-8 文本','','Text (*.txt *.md *.csv *.json)')
+        if self.busy or not self.logged_in:
+            self.statusBar().showMessage('请先登录，等待当前任务请求完成。');return
+        self.raise_();self.activateWindow()
+        path,_=QFileDialog.getOpenFileName(self,'导入 UTF-8 文本到个人资料库',str(Path.home()),'文本 (*.txt *.md *.csv *.json)')
         if not path:return
-        if QMessageBox.question(self,'授权','将选中的文件全文保存至当前账号的 Brain？不要选择密钥或敏感资料。')!=QMessageBox.StandardButton.Yes:return
-        self.mutate_refresh(lambda api:api.add_note(Path(path).name,ApprovedRead(path).read()),'导入资料')
+        if QMessageBox.question(self,'授权','将选中的文件全文保存至当前账号的 Brain？不要选择密钥或敏感资料。',QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No,QMessageBox.StandardButton.No)!=QMessageBox.StandardButton.Yes:return
+        from .project_tools import clean_text,relpath
+        def work():
+            name=Path(path).name;relpath(name);text=clean_text(ApprovedRead(path).read())
+            if not text.strip():raise BrainError('文件为空。')
+            self.client.api.add_note(name[:200],text)
+            return name
+        self.submit('import609',work,'正在导入个人资料…')
 
     def export_personal(self):
         if QMessageBox.question(self,'确认导出','导出包含私人对话与任务内容，请仅保存到可信目录，不作为默认训练授权。继续？')!=QMessageBox.StandardButton.Yes:return
@@ -1493,19 +1644,31 @@ class Window(QMainWindow):
         self.schedule_team.clear();self.schedule_team.addItem('不指定专家团',None)
         self.schedule_editor.hide(); self.schedule_list.hide(); self.schedule_empty.show(); self.library_pages.setCurrentIndex(0); self.clear_navigation(); self.work_pages.setCurrentIndex(0)
 
-    def set_busy(self, busy, status=''):
+    def set_busy(self, busy, status='', chat_stream=False):
+        previous=getattr(self,'_stream_disabled682',[])
+        for widget,enabled in previous:widget.setEnabled(enabled)
+        self._stream_disabled682=[]
         self.busy = busy
         self.login_page.setEnabled(not busy)
-        self.chat_page.setEnabled(not busy)
+        self.chat_page.setEnabled(not busy or chat_stream)
+        if busy and chat_stream:
+            # Only mutation/composition is locked. The recent list and history
+            # tree remain read-only navigable; their GETs use a separate pool.
+            widgets=[self.nav,self._stream_composer682,*self._stream_body682.findChildren(QPushButton),
+                     *self._stream_sidebar682.findChildren(QPushButton)]
+            self._stream_disabled682=[(w,w.isEnabled()) for w in widgets]
+            for w,_ in self._stream_disabled682:w.setEnabled(False)
         for w in (self.sessions, self.refresh, self.new, self.send, self.input, self.disconnect_button, self.logout_button, self.task_submit, self.task_input, self.task_id_input, self.task_refresh, self.task_cancel, self.task_recent, self.local_read):
             w.setEnabled(not busy)
-        self.send.setEnabled(not busy and self.logged_in)
+        if busy and chat_stream:
+            self.sessions.setEnabled(True);self.history_button683.setEnabled(True)
+        self.send.setEnabled(not busy and self.logged_in and not self._history683.pending)
         self.statusBar().showMessage(status)
 
     def submit(self, name, func, status):
-        if self.busy:
+        if self.busy or self._history683.pending:
             return
-        self.set_busy(True, status)
+        self.set_busy(True, status, chat_stream=name=='stream')
         def job():
             try:
                 result = func()
@@ -1563,7 +1726,7 @@ class Window(QMainWindow):
         selection=self.recent_selection();scroll=self.sessions.verticalScrollBar().value()
         rows=self.recent_state.rows()
         # Avoid rebuilding unchanged rows on every timer tick.
-        signature=(selection,[(r['kind'],r['id'],r.get('title'),r.get('status'),r.get('source')) for r in rows])
+        signature=(selection,[(r['kind'],r['id'],r.get('title'),r.get('status'),r.get('source'),recent_date(r.get('updated_at') or r.get('created_at'))) for r in rows])
         if getattr(self,'_recent_signature',None)==signature:return
         self._recent_signature=signature
         self.sessions.blockSignals(True);self.sessions.clear()
@@ -1571,7 +1734,7 @@ class Window(QMainWindow):
             for row in rows:
                 kind,rid=row['kind'],row['id'];status=row.get('status')
                 prefix=('飞书 · ' if row.get('source')=='feishu' else '协作 · ') if kind=='task' else ''
-                mark={'queued':'○','planning':'○','running':'●','failed':'!','cancelled':'–','interrupted':'–','succeeded':'✓'}.get(status,'') if kind=='task' else ''
+                mark={'queued':'○','planning':'○','running':'●','failed':'!','incomplete':'◐','cancelled':'–','interrupted':'–','succeeded':'✓','awaiting_input':'?','paused':'Ⅱ'}.get(status,'') if kind=='task' else ''
                 item=QListWidgetItem((mark+' ' if mark else '')+prefix+row['title'])
                 item.setData(Qt.ItemDataRole.UserRole,dict(row));item.setToolTip(prefix+row['title']+(('\n状态：'+status) if status else '')+'\n右键管理记录')
                 self.sessions.addItem(item)
@@ -1583,12 +1746,15 @@ class Window(QMainWindow):
         self.recent_state.set_sessions(items);self.repaint_recent()
 
     def select_session(self,current,previous=None):
-        if current is None or self.busy:return
+        if current is None or (self.busy and self._live_chat683 is None):return
         row=current.data(Qt.ItemDataRole.UserRole)
         if isinstance(row,dict):self.open_history(row['kind'],row['id'])
 
     def open_history(self,kind,rid):
-        if self.busy or not self.logged_in:return
+        if not self.logged_in:return
+        if self._live_chat683 is not None or self._history683.pending:
+            self.browse_history683(kind,rid);return
+        if self.busy:return
         if kind=='task':
             self.clear_navigation();self.work_pages.setCurrentIndex(0);self.task_tabs.setCurrentIndex(1)
             self.task_id_input.setText(rid);self.query_task();return
@@ -1596,6 +1762,89 @@ class Window(QMainWindow):
         self.return_chat();self.clear_composer_options();self.workspace.clear_selection()
         self.session_id=None;self.render_timer.stop();self._messages=[];self.output.clear();self.input.clear()
         self.submit('history',lambda:self.client.api.history(rid),'正在读取会话…')
+
+    def cancel_history683(self):
+        self._history683.invalidate()
+        if self._history_future683:self._history_future683.cancel();self._history_future683=None
+        self.send.setEnabled(self.logged_in and not self.busy)
+
+    def chat_visible683(self):
+        live=self._live_chat683
+        return bool(live and live.sid==self.session_id and self.work_pages.currentIndex()==0 and self.task_tabs.currentIndex()==0 and not self._history683.pending)
+
+    def show_live_chat683(self,live):
+        # Reopen exactly the in-flight session, not its last persisted turn.
+        self.session_id=live.sid;self._messages=live.messages
+        self.heading.setText(live.title);self.set_home(False);self.input.clear()
+        self.render_timer.stop();self._pending_delta682.clear()
+        turns=display_turns(live.messages[:-1]+[{'role':'assistant','content':''}])
+        self.output.begin_chat_stream(turns);self.output.append_chat_delta(live.messages[-1]['content']);self._chat_render_dirty683=None
+        self.detail.setText(live.progress or '正在接收云端回答…');self.continue605.hide()
+        self._lake611_feedback_request=None
+        if getattr(self,'workspace',None) and live.workspace_state is not None:
+            self.workspace.restore_state(live.workspace_state)
+            self.workspace.chat_result=None;self.workspace.chat_button.hide()
+        self.repaint_recent()
+
+    def browse_history683(self,kind,rid):
+        if kind not in ('session','task') or not rid:return
+        live=self._live_chat683
+        if kind=='session' and live and live.sid==rid and self.chat_visible683():return
+        # If a session read is superseded by a task read, don't leave a half-loaded
+        # chat underneath the task page. Return to the original live chat if possible.
+        if kind=='task' and self._history683.pending and self._history683.target[0]=='session':
+            self.session_id=live.sid if live else None;self._messages=live.messages if live else []
+            if not live:self.heading.setText('请选择会话');self.output.clear();self.set_home(True)
+        self.cancel_history683();self.render_timer.stop();self._pending_delta682.clear()
+        self.clear_navigation();self.work_pages.setCurrentIndex(0)
+        if kind=='session':
+            self.task_tabs.setCurrentIndex(0)
+            if live and rid==live.sid:
+                self.show_live_chat683(live);return
+            self.session_id=rid;self._messages=[];self._chat_render_dirty683=None
+            self.heading.setText((self.recent_state.get('session',rid) or {}).get('title','正在读取会话'))
+            self.set_home(False);self.input.clear();self.output.clear();self.continue605.hide()
+            self._lake611_feedback_request=None;self.workspace.clear_selection()
+            self.detail.setText('正在读取历史会话…')
+        else:
+            self.task_tabs.setCurrentIndex(1);self.task_id=rid;self.task_id_input.setText(rid)
+            self._view_snapshot=None;self._last_task_text=None;self._steps_snapshot=None;self._activity_signature674=None
+            self.trace_timer674.stop();self._activity_task608=None;self.advanced_panel.hide();self.step_list.clear();self.step_detail.clear()
+            self.task_subject.setText((self.recent_state.get('task',rid) or {}).get('title','正在读取任务'))
+            self.task_summary.setText('正在读取历史任务…');self.task_output.render('正在读取云端任务…')
+            self.project_tools.label.hide();self.project_tools.review_button.hide();self.workspace.task_button.hide()
+            self.clarify660.hide();self.clarify_submit660.hide();self.pause660_btn.hide();self.resume660_btn.hide();self.retry607_btn.hide()
+            if rid==self._monitor_id and self._monitor_snapshot:
+                self.render_task(self._monitor_snapshot);self.repaint_recent();return
+        ticket=self._history683.begin(kind,rid);api=self.client.api;self.send.setEnabled(False);self.repaint_recent()
+        def read():
+            try:
+                data=api.history(rid) if kind=='session' else Workflow(api).inspect(rid)
+                if (data.get('session_id') if kind=='session' else data.get('task_id'))!=rid:raise BrainError('历史记录身份不一致。')
+                error=None
+            except (BrainError,ConnectionErrorSafe) as exc:data=None;error=str(exc)
+            except Exception as exc:data=None;error='读取历史失败：'+type(exc).__name__
+            self.bus.result.emit('history_read683',(ticket,kind,rid,api,data,error))
+        self._history_future683=self.history_pool683.submit(read)
+
+    def apply_history683(self,result):
+        ticket,kind,rid,api,data,error=result
+        if api is not self.client.api or not self.logged_in or not self._history683.matches(ticket,kind,rid):return
+        self._history683.invalidate();self._history_future683=None
+        if self.recent_selection()!=(kind,rid):
+            self.send.setEnabled(self.logged_in and not self.busy);return
+        if error:
+            if kind=='session':self.session_id=None;self._messages=[];self.detail.setText(error)
+            else:self.task_summary.setText(error);self.task_output.render('读取任务失败；点击历史记录重试，不会重新提交。')
+            self.statusBar().showMessage(error,10000);self.send.setEnabled(not self.busy and kind!='session');return
+        if kind=='session':
+            self.render_history(data);self.workspace.restore_history(rid)
+        else:
+            # Polling may have received a newer snapshot while the GET ran.
+            current=self._monitor_snapshot
+            if rid==self._monitor_id and current and (current.get('updated_at') or '')>=(data.get('updated_at') or ''):data=current
+            self.inspect_task_result(data)
+        self.send.setEnabled(self.logged_in and not self.busy)
 
     def selected_history_menu(self):
         item=self.sessions.currentItem()
@@ -1607,8 +1856,8 @@ class Window(QMainWindow):
         if item:self.history_menu(item.data(Qt.ItemDataRole.UserRole),self.sessions.viewport().mapToGlobal(pos))
 
     def history_menu(self,row,pos):
-        if self.busy or not self.logged_in or not isinstance(row,dict):return
-        menu=QMenu(self);open_action=menu.addAction('打开');delete_action=menu.addAction('删除会话' if row['kind']=='session' else '删除任务记录')
+        if not self.logged_in or not isinstance(row,dict) or (self.busy and not self._live_chat683):return
+        menu=QMenu(self);open_action=menu.addAction('打开');delete_action=menu.addAction('删除会话' if row['kind']=='session' else '删除任务记录');delete_action.setEnabled(not self.busy and not self._history683.pending)
         choice=menu.exec(pos)
         if choice==open_action:self.open_history(row['kind'],row['id'])
         elif choice==delete_action:self.delete_history(row['kind'],row['id'])
@@ -1619,7 +1868,7 @@ class Window(QMainWindow):
             row=item.data(Qt.ItemDataRole.UserRole);self.delete_history(row['kind'],row['id'])
 
     def delete_history(self,kind,rid):
-        if self.busy or not self.logged_in:return
+        if self.busy or not self.logged_in or self._history683.pending:return
         row=self.recent_state.get(kind,rid) or {}
         if kind=='task' and (rid==self._monitor_id or row.get('status') in ACTIVE or (self.project_tools.run and self.project_tools.run.tid==rid)):
             QMessageBox.information(self,'删除任务','请先完成或取消该任务，再删除记录。');return
@@ -1650,6 +1899,7 @@ class Window(QMainWindow):
         self.submit('refresh', create, '正在创建会话…')
 
     def start_draft(self):
+        self.cancel_history683();self._chat_render_dirty683=None;self._lake611_feedback_request=None
         # Do not create an empty server session merely by opening the home page.
         self.clear_composer_options()
         if getattr(self,'workspace',None):self.workspace.clear_selection()
@@ -1659,6 +1909,7 @@ class Window(QMainWindow):
 
     def render_history(self, history):
         self.session_id=history['session_id']; self.heading.setText(history.get('title','会话'))
+        self._chat_render_dirty683=None;self._lake611_feedback_request=self._feedback683.get(self.session_id)
         self.render_timer.stop(); self._messages=[dict(role=m['role'],content=m['content'],finish_reason=m.get('finish_reason')) for m in history['messages']];self.update_continue605()
         self.set_home(not self._messages); self.output.clear(); self.render_conversation()
         self.output.verticalScrollBar().setValue(self.output.verticalScrollBar().maximum())
@@ -1667,20 +1918,55 @@ class Window(QMainWindow):
 
     @Slot(str)
     def show_web_progress(self,text):
-        if self.busy:self.statusBar().showMessage(text);self.detail.setText(text)
+        live=self._live_chat683
+        if live:
+            live.progress=text
+            if self.chat_visible683():self.statusBar().showMessage(text);self.detail.setText(text)
 
     def append_delta(self,text):
-        if not self._messages or self._messages[-1]['role']!='assistant':return
-        self._messages[-1]['content']+=text
-        if not self.render_timer.isActive():self.render_timer.start()
+        live=self._live_chat683
+        if not live:return
+        live.append(text)
+        if self.chat_visible683():
+            self._pending_delta682.append(text)
+            if not self.render_timer.isActive():self.render_timer.start()
+
+    def finish_chat683(self,result=None,error=None):
+        live=self._live_chat683
+        if live is None:return
+        visible=self.chat_visible683();self.render_timer.stop();self._pending_delta682.clear()
+        live.finish(result,error);self._live_chat683=None
+        if result is not None:
+            request=result.get('request_id') if result.get('history_saved') else None
+            if request:self._feedback683[live.sid]=request
+            else:self._feedback683.pop(live.sid,None)
+            self.workspace.end_stream(result)
+            if result.get('history_saved') and live.sid in self.recent_state.sessions:
+                self.recent_state.sessions[live.sid]['updated_at']=stamp()
+            if result.get('complete') and getattr(self.client.api,'is_demo',False):label='离线演示 · 仅内存保存'
+            elif result.get('complete'):label=f"已保存 · {result.get('usage',{}).get('total_tokens','?')} Token · {result.get('latency_ms',0)/1000:.2f}s"
+            elif result.get('history_saved'):label={'length':'达到模型原生输出上限','interrupted':'生成连接中断','cancelled':'生成已中止'}.get(result.get('finish_reason'),'回答未完整结束')+' · 部分内容已保存'
+            elif result.get('finish_reason')=='length':label='达到模型原生输出上限，未产生可保存的正文。'
+            else:label='本轮未完整保存，请刷新历史确认。'
+        else:
+            self._feedback683.pop(live.sid,None);self.workspace.failed('stream');label='本轮状态未确认；请刷新历史，不会自动重发。'
+        self._chat_detail683[live.sid]=label
+        if self.session_id==live.sid:
+            self._messages=live.messages;self._lake611_feedback_request=self._feedback683.get(live.sid)
+            if visible:self.render_conversation();self.update_continue605();self.detail.setText(label)
+            else:self._chat_render_dirty683=live.sid
+        self.set_busy(False,'当前对话已结束' if result is not None else '对话连接中断，请查看原会话')
+        self.repaint_recent()
+        if visible and error:QMessageBox.warning(self,'Tongyu',error)
+        elif error:self.statusBar().showMessage('后台对话状态未确认：'+error,10000)
 
     def send_message(self):
         text=self.input.toPlainText().strip(); sid=self.session_id
-        if not self.logged_in or not text or self.busy:return
+        if not self.logged_in or not text or self.busy or self._history683.pending:return
         if (getattr(self,'_chosen_expert',None) or getattr(self,'_composer_mode','chat')=='auto'
                 or getattr(self,'_composer_skill',None) or getattr(self,'_composer_query',None)):
             self.submit_chosen_expert(text); return
-        if getattr(self,'project_tools',None) and self.project_tools.start(text,{},'Tongyu · 智能执行'):return
+        if getattr(self,'project_tools',None) and self.project_tools.start(text,self.execution_options607(),'Tongyu · 智能执行'):return
         if not sid:
             # Create the session once, then send once after a successful response.
             self._pending_message=text; self.new_session(); return
@@ -1689,9 +1975,12 @@ class Window(QMainWindow):
         if prepared is None:return
         wire,context=prepared
         if workspace:workspace.begin_stream(context,sid)
-        self.set_home(False); self.input.clear(); self._messages.extend([{'role':'user','content':wire},{'role':'assistant','content':''}]); self.render_conversation(); self.detail.setText('生成中…')
+        self.set_home(False);self.input.clear()
+        self._live_chat683=LiveChat(sid,self.heading.text(),self._messages,wire,workspace.state() if workspace else None)
+        self._messages=self._live_chat683.messages;self._lake611_feedback_request=None;self._pending_delta682.clear();self.output.begin_chat_stream(display_turns(self._messages));self.detail.setText('生成中…')
         self.continue605.hide();effort=self._effort605
-        self.submit('stream',lambda:self.client.api.stream(sid,wire,self.bus.delta.emit,self.bus.web_progress.emit,effort=effort),'正在接收云端回答…')
+        research_mode=self.project_tools.joint_requested609()
+        self.submit('stream',lambda:stream_batched(self.client.api.stream,sid,wire,self.bus.delta.emit,self.bus.web_progress.emit,effort=effort,lake_plain=context is None and wire==text,**({'web_research':True} if research_mode else {})),'正在接收云端回答…')
 
     def submit_task(self):
         text = self.task_input.toPlainText().strip()
@@ -1703,11 +1992,17 @@ class Window(QMainWindow):
         if self.task_team.currentIndex()<0 or self.task_skill.currentIndex()<0:
             QMessageBox.warning(self,'确认任务','所选专家团或技能不可用，请重新选择。');return
         target=self.task_team.currentText()
+        team=self.task_team.currentData()
+        if team in CUSTOMER670_IDS:
+            self.submit_customer671(text,{'team_id':team},target,False);return
         prompt = '提交离线模拟任务？' if demo else '执行模式：'+target+'\n将调用云端模型；正式环境消耗 Qwen API 额度。继续？'
         if QMessageBox.question(self, '确认任务', prompt) != QMessageBox.StandardButton.Yes:
             return
         skill=self.task_skill.currentData(); query=self.task_library.text().strip() or None; team=self.task_team.currentData()
-        if getattr(self,'project_tools',None) and self.project_tools.start(text,{'skill_id':skill,'library_query':query,'team_id':team},target):return
+        if team in RESEARCH606 and (query or self.project_tools.feishu or getattr(self.workspace,'output_only',False)):
+            QMessageBox.warning(self,'行业联合研究','请移除飞书/私人资料库检索，并将工作区切换为读取模式。');return
+        exec_options=self.execution_options607()
+        if getattr(self,'project_tools',None) and self.project_tools.start(text,{'skill_id':skill,'library_query':query,'team_id':team,**exec_options},target):return
         workspace=getattr(self,'workspace',None)
         prepared=workspace.prepare(text) if workspace else (text,None)
         if prepared is None:return
@@ -1715,32 +2010,69 @@ class Window(QMainWindow):
         if workspace:workspace.begin_job(context)
         self._pending_profile_name=target;self._pending_task_title=text;self._pending_task_source='task'
         self.task_subject.setText(target+' · '+text[:90])
-        self.submit('task_submit', lambda: self.client.api.create_job(wire,skill_id=skill,library_query=query,team_id=team) if (skill or query or team or context) else Workflow(self.client.api).submit(wire), '提交任务中…')
+        self.submit('task_submit', lambda: self.client.api.create_job(wire,skill_id=skill,library_query=query,team_id=team,**exec_options) if not demo else Workflow(self.client.api).submit(wire), '提交任务中…')
 
     def query_task(self):
         tid=self.task_id_input.text().strip()
-        if not tid or self.busy:return
+        if not tid:return
+        if getattr(self,'_live_chat683',None) or (getattr(self,'_history683',None) and self._history683.pending):self.browse_history683('task',tid);return
+        if self.busy:return
+        if getattr(self,'_auth_required681',False):
+            self._auth_target681=tid;self.reauth_monitor681();return
         # Reopen the same live task without discarding its lease, worker or timer.
         if tid==self._monitor_id:
-            self.task_id=tid;self._steps_snapshot=None;self._last_task_text=None
+            self.task_id=tid;self._steps_snapshot=None;self._last_task_text=None;self._activity_signature674=None
             if self._monitor_snapshot:self.render_task(self._monitor_snapshot)
             else:
                 self.task_subject.setText((self.recent_state.get('task',tid) or {}).get('title','协作任务'));self.task_summary.setText('正在获取最新状态');self.task_output.render('等待云端状态…');self.step_list.clear();self.step_detail.clear();self.project_tools.review_button.hide();self.project_tools.label.hide();self.workspace.task_button.hide()
             self.repaint_recent();self.task_timer.start();self.poll_task();return
+        self.clarify660.clear();self.clarify660.hide();self.clarify_submit660.hide();self.pause660_btn.hide();self.resume660_btn.hide()
+        self.trace_timer674.stop();self._activity_signature674=None
         self.task_id=tid;self._view_snapshot=None;self._last_task_text=None;self.task_subject.setText('正在读取任务');self._steps_snapshot=None;self.advanced_panel.hide()
         self.step_list.clear();self.step_detail.clear();self.task_output.render('正在读取云端任务…');self.task_summary.setText('正在读取任务');self.project_tools.label.hide();self.project_tools.review_button.hide();self.workspace.task_button.hide();self.repaint_recent()
         self.submit('task_status',lambda:Workflow(self.client.api).inspect(tid),'查询任务中…')
 
+    def mark_auth_required681(self,tid,automatic=True):
+        # A monitoring failure is never a task failure. Keep the ID and the
+        # last known snapshot, and explicitly label that snapshot as stale.
+        self.task_timer.stop();self._auth_target681=tid;self._auth_required681=True
+        self.reauth681_btn.show()
+        if self.task_id==tid:self.task_summary.setText('监控已断开 · 登录失效 · 以下为最后一次同步状态')
+        self.statusBar().showMessage('Brain 登录已失效；云端任务未被取消，请恢复原账号登录。')
+        run=self.project_tools.run
+        if run and run.tid==tid:
+            # An earlier local tool result may have been accepted despite the
+            # auth error. Never automatically invoke that tool again.
+            self._readonly_monitor681=tid;automatic=False
+        if automatic and not self._auth_prompted681 and not self.busy and self.task_id==tid and self.task_tabs.currentIndex()==1 and self.work_pages.currentIndex()==0:
+            self._auth_prompted681=True
+            QTimer.singleShot(0,self.reauth_monitor681)
+
+    def reauth_monitor681(self):
+        if not (self.logged_in and not self.busy and not self._leaving and not self.poll_inflight and self._auth_required681):return
+        tid=self._auth_target681 or self._monitor_id
+        api=self.client.api;identity=getattr(api,'identity',None) or {}
+        if not tid or not identity.get('account_id'):
+            self.statusBar().showMessage('无法确认原账号，请手动登录并从历史任务打开。');return
+        generation=self._task_generation;account=identity['account_id']
+        password,ok=QInputDialog.getText(self,'恢复 Tongyu 任务监控','原账号 '+str(identity.get('username',''))+' 登录已失效。请输入该账号密码（不会重新提交任务）：',QLineEdit.EchoMode.Password)
+        if not ok or not password:
+            self.statusBar().showMessage('监控仍断开；点击「恢复登录并监控」可继续原任务。');return
+        # Modal prompt may run a nested Qt loop. Re-check current account and
+        # task generation before sending credentials to the existing Brain.
+        if self.client.api is not api or generation!=self._task_generation or not self._auth_required681 or self._auth_target681!=tid:return
+        self.submit('task_reauth681',lambda:(generation,tid,self.client.reauthenticate(password,account)), '正在重新验证原账号，不重复提交任务…')
+
     def poll_task(self):
         # A dedicated serial polling worker services tool requests even while the
         # foreground worker loads a different conversation or streams a chat.
-        if not (self.logged_in and self.task_active and not self._leaving and not self.poll_inflight and self._monitor_id):return
+        if not (self.logged_in and self.task_active and not self._leaving and not self.poll_inflight and self._monitor_id and not self._auth_required681):return
         tid=self._monitor_id;generation=self._task_generation;api=self.client.api;self.poll_inflight=True
-        run=self.project_tools.run
+        run=self.project_tools.run;readonly=self._readonly_monitor681==tid
         def job():
             try:
-                result=run.tick() if run and run.tid==tid else Workflow(api).inspect(tid)
-                if result.get('task_id')!=tid or result.get('status') not in ACTIVE|TERMINAL:raise BrainError('任务状态或身份不一致。')
+                result=run.tick() if run and run.tid==tid and not readonly else Workflow(api).inspect(tid)
+                if result.get('task_id')!=tid or result.get('status') not in ACTIVE|TERMINAL|SUSPENDED:raise BrainError('任务状态或身份不一致。')
                 error=None
             except (BrainError,ConnectionErrorSafe) as exc:result=None;error=str(exc)
             except Exception as exc:result=None;error='查询失败：'+type(exc).__name__
@@ -1754,31 +2086,94 @@ class Window(QMainWindow):
         if tid==self._monitor_id:self.project_tools.close_gate()
         self.submit('task_cancel',lambda:Workflow(self.client.api).cancel(tid),'正在取消任务…')
 
+    def retry_research607(self):
+        task=getattr(self,'_view_snapshot',None)
+        if self.busy or self.task_active or self.poll_inflight or not research_retryable607(task):return
+        if QMessageBox.question(self,'续跑石化研究','创建新的只读研究任务？保留旧任务，复用无误的研究检查点，失败部分使用当前模型与设置重试。旧 RC6 无完整检查点时重新检索。')!=QMessageBox.StandardButton.Yes:return
+        tid=task['task_id'];options=self.execution_options607()
+        self._pending_profile_name=self._task_profile_names.get(tid,'石化研究续跑');self._pending_task_title=task.get('instruction','研究续跑');self._pending_task_source='task'
+        self.workspace.begin_job(None)
+        self.submit('task_submit',lambda:self.client.api.retry_research(tid,**options),'正在恢复研究任务…')
+
     def recent_tasks(self):
         self.submit('task_recent',lambda:Workflow(self.client.api).recent(),'获取任务列表…')
 
+    def toggle_experts660(self):
+        visible=not self.details660.isVisible();self.details660.setVisible(visible)
+        self.panel660_btn.setText('收起专家面板' if visible else '展开专家面板')
+        if visible:
+            self.split660.setSizes([730,330]);self._activity_signature674=None;self.refresh_activity608()
+        else:self.trace_timer674.stop()
+
+    def manage_context660(self):
+        if self.busy:return
+        if not self.session_id or getattr(self.client.api,'is_demo',False):
+            QMessageBox.information(self,'上下文管理','请先创建或打开正式云端会话。');return
+        sid=self.session_id;api=self.client.api
+        self.submit('context660_load',lambda:(sid,api.context660(sid),api.memories660()),'正在读取上下文设置…')
+
+    def inspect_task_context660(self):
+        tid=self.task_id
+        if not tid or self.busy or getattr(self.client.api,'is_demo',False):return
+        self.submit('task_context660',lambda:self.client.api.task_context660(tid),'正在读取协作工作记忆…')
+
+    def pause_task660(self):
+        task=getattr(self,'_view_snapshot',None)
+        if not task or self.busy or not (task.get('recovery660') or {}).get('can_pause'):return
+        tid=task['task_id']
+        self.submit('task_pause660',lambda:self.client.api.pause660(tid),'正在暂停任务…')
+
+    def resume_task660(self):
+        task=getattr(self,'_view_snapshot',None)
+        if not task or self.busy or self.task_active or self.poll_inflight:return
+        recovery=task.get('recovery660') or {}
+        if not recovery.get('can_resume'):return
+        answer=self.clarify660.toPlainText().strip() if recovery.get('requires_answer') else None
+        if recovery.get('requires_answer') and not answer:
+            QMessageBox.information(self,'补充信息','请输入需要补充的内容。');return
+        tid=task['task_id'];api=self.client.api
+        self.submit('task_resume660',lambda:api.resume660(tid,answer),'正在恢复同一任务…')
+
     def render_task(self, task, update_id=True):
+        old=getattr(self,'_view_snapshot',None)
         self.task_id=task['task_id']
         if update_id and self.task_id_input.text()!=self.task_id:self.task_id_input.setText(self.task_id)
-        translated={'queued':'排队中','planning':'规划中','running':'执行中','succeeded':'已完成','failed':'失败','cancelled':'已取消','cancelling':'取消中','interrupted':'已中断'}
-        status=task['status']; lines=['## 任务执行进度','任务 ID：`'+self.task_id+'`','状态：**'+translated.get(status,status)+'**（'+status+'）','']
-        steps=task.get('steps',[])
+        status=task['status'];self._activity_task608=task
         if getattr(self,'step_list',None) is not None:self.update_step_list(task)
-        if steps:
-            lines.extend(['| 执行步骤 | 专家 | 状态 |','| --- | --- | --- |'])
-            for step in steps:
-                safe=lambda value:str(value).replace('|','\\|').replace('\n',' ')
-                state=step['status']; lines.append('| '+safe(step['id'])+' | '+safe(self._agent_names.get(step['agent_id'],step['agent_id']))+' | '+safe(translated.get(state,state))+' |')
-            for step in steps:
-                if step.get('error'):lines.extend(['', '步骤异常：'+str(step['error'])])
-        if task.get('error'):lines.extend(['','任务错误：'+str(task['error'])])
-        if task.get('result'):lines.extend(['','---','','## 最终结果','',str(task['result'])])
-        display='\n'.join(lines)
+        display=live_result(task)
         if display!=self._last_task_text:
-            self._last_task_text=display; self.task_output.render(display)
+            self._last_task_text=display;self.task_output.render(display)
         self._view_snapshot=task
+        recovery=task.get('recovery660') or {}
+        waiting=status=='awaiting_input' and recovery.get('can_resume',False)
+        if old and old.get('task_id')!=self.task_id:self.clarify660.clear()
+        self.clarify660.setVisible(waiting);self.clarify_submit660.setVisible(waiting)
+        self.pause660_btn.setVisible(bool(recovery.get('can_pause')))
+        self.resume660_btn.setVisible(bool(recovery.get('can_resume') and not waiting))
+        self.retry607_btn.setVisible(research_retryable607(task) and not recovery.get('can_resume'))
+        self.task_cancel.setVisible(status in ACTIVE|SUSPENDED)
+        self.report_export606.setText('导出 .md / .xlsx' if (recovery.get('kind')=='customer670' or '# 企业对接价值研判报告' in (task.get('result') or '')) else '导出结果 .md')
+        self.report_export606.setEnabled(bool(task.get('result')) and status in TERMINAL)
         self.workspace.task_update(task,visible=True);self.project_tools.task_update(task,visible=True)
         self.repaint_recent()
+
+    def export_report606(self):
+        task=getattr(self,'_view_snapshot',None)
+        if not task or task.get('task_id')!=self.task_id or task.get('status') not in TERMINAL or not isinstance(task.get('result'),str) or not task['result']:
+            QMessageBox.information(self,'导出报告','当前任务没有可导出的最终结果。');return
+        default='Tongyu_report_'+self.task_id[:8]+'.md'
+        customer='# 企业对接价值研判报告' in task['result']
+        path,kind=QFileDialog.getSaveFileName(self,'导出当前任务结果',default,'Markdown (*.md);;Excel 研判表 (*.xlsx)' if customer else 'Markdown (*.md)')
+        if not path:return
+        try:
+            if customer and (kind.startswith('Excel') or Path(path).suffix.lower()=='.xlsx'):
+                from .customer671 import report_xlsx
+                if Path(path).suffix.lower()!='.xlsx':path=str(Path(path).with_suffix('.xlsx'))
+                report_xlsx(task['result'],path)
+            else:Path(path).write_text(task['result'],encoding='utf-8')
+            self.statusBar().showMessage('任务结果已导出：'+path,5000)
+        except ImportError:QMessageBox.warning(self,'导出失败','缺少 Excel 解析依赖，请运行 install_workspace.bat。')
+        except (OSError,ValueError) as exc:QMessageBox.warning(self,'导出失败',str(exc))
 
     def remember_task(self,task):
         tid=task['task_id'];self.recent_state.upsert_task(task)
@@ -1799,38 +2194,103 @@ class Window(QMainWindow):
 
     def update_step_list(self, task):
         steps=task.get('steps',[]); status=task['status']
-        total=len(steps); done=sum(s.get('status')=='succeeded' for s in steps)
+        total=len(steps); done=sum(s.get('status')=='succeeded' for s in steps); processed=sum(s.get('status') in TERMINAL or s.get('status')=='blocked' for s in steps)
         subject=task.get('instruction')
         if subject:
             profile_name=self._task_profile_names.get(task['task_id'])
             self.task_subject.setText((profile_name+' · ' if profile_name else '')+' '.join(display_instruction(subject).split())[:120])
-        summary={'planning':'正在规划','queued':'等待执行','running':'协作中','succeeded':'已完成','failed':'任务失败','cancelled':'已取消','interrupted':'已中断','cancelling':'取消中'}.get(status,status)
-        self.task_summary.setText(f'{summary}  ·  {done}/{total} 步完成' if total else summary)
-        signature=(task['task_id'],steps)
-        if self._steps_snapshot==signature:return
+        summary=LABELS.get(status,status)
+        if status=='incomplete' and '# 企业对接价值研判报告' in (task.get('result') or ''):summary='历史报告已交付 · 可补充研究'
+        elif status=='failed' and task.get('result'):summary='有执行异常 · 已保留成果'
+        running=sum(s.get('status')=='running' for s in steps)
+        cfg=task.get('execution_options') or {};cap=cfg.get('max_parallel_agents')
+        suffix=f'  ·  并行节点 {running}/{cap}' if isinstance(cap,int) else ''
+        self.task_summary.setText(('监控已断开 · 最后一次同步：' if self._auth_required681 else '')+(f'{summary}  ·  {processed}/{total} 步已处理（{done} 步通过）' if total else summary)+suffix)
+        signature=(task['task_id'],tuple((s.get('id'),s.get('agent_id'),s.get('status'),s.get('error')) for s in steps))
+        if self._steps_snapshot==signature:
+            self.refresh_activity608();return
         self._steps_snapshot=signature
         previous=self.step_list.currentItem(); old=previous.data(Qt.ItemDataRole.UserRole)['id'] if previous else None
         self.step_list.blockSignals(True); self.step_list.clear(); target=None
-        icons={'succeeded':'✓','running':'●','failed':'!','queued':'○','cancelled':'–'}
+        icons={'succeeded':'✓','running':'●','failed':'!','queued':'○','cancelled':'–','blocked':'–','incomplete':'◐','interrupted':'–','awaiting_input':'?','paused':'Ⅱ'}
+        labels={'succeeded':'已完成','running':'执行中','failed':'执行失败','queued':'等待执行','cancelled':'已取消','interrupted':'已中断','blocked':'上游阻塞（未执行）','incomplete':'历史部分成果','awaiting_input':'等待补充','paused':'已暂停'}
         for step in steps:
             name=self._agent_names.get(step['agent_id'],step['agent_id']); state=step['status']
-            item=QListWidgetItem(f"{icons.get(state,'○')}  {name}  ·  {state}")
-            item.setData(Qt.ItemDataRole.UserRole,step); self.step_list.addItem(item)
+            item=QListWidgetItem(f"{icons.get(state,'○')}  {name}  ·  {labels.get(state,state)}")
+            item.setData(Qt.ItemDataRole.UserRole,{'id':step['id']});item.setToolTip(name+' · '+labels.get(state,state)+('\n'+str(step['error']) if step.get('error') else '')); self.step_list.addItem(item)
             if step['id']==old:target=item
         if target is None and self.step_list.count():target=self.step_list.item(0)
         if target:self.step_list.setCurrentItem(target)
         self.step_list.blockSignals(False); self.show_step_detail(target,None)
 
-    def show_step_detail(self,current,previous):
-        if current is None:self.step_detail.clear();return
-        step=current.data(Qt.ItemDataRole.UserRole)
-        name=self._agent_names.get(step['agent_id'],step['agent_id'])
-        deps=', '.join(str(x) for x in step.get('depends_on',[])) or '无上游依赖'
-        lines=['## '+name,'状态：'+str(step['status']),'依赖：'+deps,'','### 任务指令',str(step.get('instruction') or '尚无指令')]
-        if step.get('result'):lines+=['','### 实际输出',str(step['result'])]
-        if step.get('error'):lines+=['','### 异常',str(step['error'])]
-        self.step_detail.render('\n\n'.join(lines))
+    def select_activity_step608(self,item):
+        if item is None:return
+        self.activity_all608.setChecked(False)
+        self.show_step_detail(item,None)
 
+    def refresh_activity608(self,*args):
+        self.show_step_detail(self.step_list.currentItem(),None)
+
+    def activity_visibility674(self,*args):
+        if not hasattr(self,'step_detail'):return
+        if self.work_pages.currentIndex()==0 and self.task_tabs.currentIndex()==1:
+            QTimer.singleShot(0,self.refresh_visible_task682)
+            self._activity_signature674=None;self.refresh_activity608()
+        else:self.trace_timer674.stop()
+
+    def refresh_visible_task682(self):
+        # Navigation may first reveal the task tab, then set another history ID.
+        # Never synchronously render the previous live task during that switch.
+        if self.busy or self.work_pages.currentIndex()!=0 or self.task_tabs.currentIndex()!=1:return
+        snapshot=getattr(self,'_monitor_snapshot',None)
+        if snapshot and snapshot.get('task_id')==self.task_id and snapshot is not self._view_snapshot:self.render_task(snapshot,update_id=False)
+
+    def show_step_detail(self,current,previous):
+        # Several Qt signals can fire for a single selection/poll. Coalesce
+        # them into one small paint, and do no trace work for hidden panels.
+        if not hasattr(self,'trace_timer674'):return
+        if not self.step_detail.isVisible():return
+        if not self.trace_timer674.isActive():self.trace_timer674.start()
+
+    def paint_activity674(self):
+        if not self.step_detail.isVisible():return
+        task=getattr(self,'_activity_task608',None)
+        if not task or task.get('task_id')!=self.task_id:
+            self._activity_signature674=None;self.step_detail.clear();return
+        item=self.step_list.currentItem();sid=item.data(Qt.ItemDataRole.UserRole).get('id') if item else None
+        step=next((s for s in task.get('steps',[]) if s.get('id')==sid),None)
+        mode=('all','run','think','output')[max(0,self.activity_tabs608.currentIndex())]
+        all_agents=self.activity_all608.isChecked() or step is None
+        follow=self.activity_follow608.isChecked()
+        signature=view_signature(task,sid,mode,all_agents,follow)
+        if signature==self._activity_signature674:return
+        content,shown,older=live_activity(task,step,mode,all_agents,self._agent_names)
+        self._activity_signature674=signature
+        self.step_detail.render(content,follow=follow)
+        activity=task.get('activity608') or {};events=activity.get('items',[])
+        active=sum(s.get('status')=='running' for s in task.get('steps',[]))
+        state='执行中' if task.get('status') in ACTIVE else '历史轨迹'
+        suffix=' · 较早记录可导出' if older else ''
+        if activity.get('has_more'):suffix+=' · 正在续读'
+        self.activity_hint608.setText(f'{state} · {active} 位运行中 · 预览 {shown} / 缓存 {len(events)} 条事件'+suffix)
+
+    def export_trace674(self):
+        if self._trace_exporting674 or not self.logged_in or not self.task_id:return
+        api=self.client.api
+        if not hasattr(api,'export_activity674'):
+            self.statusBar().showMessage('当前离线或旧版 Brain 不支持完整轨迹导出。');return
+        tid=self.task_id
+        path,_=QFileDialog.getSaveFileName(self,'导出完整云端执行轨迹','Tongyu_trace_'+tid[:8]+'.jsonl','JSON Lines (*.jsonl)')
+        if not path:return
+        self._trace_exporting674=True;self.trace_export674.setEnabled(False)
+        self.statusBar().showMessage('后台导出完整轨迹，协作任务继续运行…')
+        def job():
+            try:
+                count=api.export_activity674(tid,path)
+                self.bus.result.emit('trace_export674',(count,path))
+            except (BrainError,ConnectionErrorSafe,OSError,ValueError) as e:self.bus.failure.emit('trace_export674',str(e))
+            except Exception as e:self.bus.failure.emit('trace_export674','轨迹导出失败：'+type(e).__name__)
+        self.trace_export_pool.submit(job)
 
     def read_local(self):
         path, _ = QFileDialog.getOpenFileName(self, '选择用于联调的文本文件', '', 'Text (*.txt *.md *.csv *.json *.log *.py *.yaml *.yml *.xml *.ini *.toml)')
@@ -1844,7 +2304,10 @@ class Window(QMainWindow):
         self.submit('local_read', lambda: run_device_check(self.client.api, path), '本地工具联调中…')
 
     def clear_chat(self):
-        self.task_timer.stop(); self._leaving=False;self.task_active=False; self.task_id=None; self._monitor_id=None;self._monitor_snapshot=None;self._view_snapshot=None;self.recent_state.clear();self._recent_signature=None;self._pending_task_title=None;self._pending_task_source=None;self._task_generation+=1; self._last_task_text=None
+        self.cancel_history683();self._live_chat683=None;self._chat_render_dirty683=None;self._chat_detail683.clear();self._feedback683.clear()
+        self._activity_signature674=None;self.trace_timer674.stop();self._poll_failures674=0;self.task_timer.setInterval(2000)
+        self._auth_required681=False;self._auth_target681=None;self._auth_prompted681=False;self._readonly_monitor681=None;self.reauth681_btn.hide()
+        self._activity_task608=None;self.task_timer.stop(); self._leaving=False;self.task_active=False; self.task_id=None; self._monitor_id=None;self._monitor_snapshot=None;self._view_snapshot=None;self.recent_state.clear();self._recent_signature=None;self._pending_task_title=None;self._pending_task_source=None;self._task_generation+=1; self._last_task_text=None
         self.render_timer.stop(); self._messages=[]; self._pending_message=None; self._agent_names={}
         self._levels605=[];self._effort605=None;self.update_thinking605();self.continue605.hide()
         self.task_id_input.clear(); self.task_input.clear(); self.task_output.clear(); self.local_output.clear()
@@ -1858,31 +2321,89 @@ class Window(QMainWindow):
         self.pages.setCurrentWidget(self.login_page)
 
     def disconnect(self):
+        if self._history683.pending:return
         if not self.project_tools.can_leave() or self.poll_inflight:return
         self._leaving=True;self.task_timer.stop();self.project_tools.close_gate()
         self.submit('disconnect', self.client.disconnect, '正在断开…')
 
     def logout(self):
+        if self._history683.pending:return
         if not self.project_tools.can_leave() or self.poll_inflight:return
         self._leaving=True;self.task_timer.stop();self.project_tools.close_gate()
         self.submit('logout', self.client.logout, '正在退出…')
 
     @Slot(str, object)
     def on_result(self, name, result):
+        if name=='history_read683':self.apply_history683(result);return
+        if name=='stream':self.finish_chat683(result);return
+        if name=='trace_export674':
+            self._trace_exporting674=False;self.trace_export674.setEnabled(True)
+            count,path=result;self.statusBar().showMessage(f'已导出 {count} 条云端事件：{path}',10000);return
         if name=='task_poll':
             self.poll_inflight=False
             generation,tid,task,error=result
             if not self.logged_in or generation!=self._task_generation or tid!=self._monitor_id:return
             if error:
-                self.task_timer.stop(); self.statusBar().showMessage(error+'；点击最近中的运行任务恢复监控，不会重复提交。');return
+                self._poll_failures674+=1
+                # A failed monitoring request is not a failed Brain task.
+                # Authorization/resource errors need user action; transient
+                # transport and rate-limit errors recover automatically.
+                if 'HTTP 401' in error:
+                    self.mark_auth_required681(tid);return
+                if 'HTTP 403' in error or 'HTTP 404' in error:
+                    self.task_timer.stop()
+                    if self.task_id==tid:self.task_summary.setText('监控不可用 · 无权限或任务不存在 · 状态未确认')
+                    self.statusBar().showMessage(error+'；请核实账号或打开历史任务。');return
+                delay=min(20000,2000*2**min(self._poll_failures674,4));self.task_timer.setInterval(delay)
+                self.statusBar().showMessage(error+f'；{delay//1000} 秒后自动恢复监控，不重复提交。');return
+            if getattr(self,'_poll_failures674',0):
+                self._poll_failures674=0;self.task_timer.setInterval(2000);self.statusBar().showMessage('任务监控已恢复',3000)
             self.remember_task(task)
-            if self.task_id==tid:self.render_task(task,update_id=False)
+            if self.task_id==tid and self.work_pages.currentIndex()==0 and self.task_tabs.currentIndex()==1:self.render_task(task,update_id=False)
             return
         self.set_busy(False, '就绪')
+        if name=='task_reauth681':
+            generation,tid,auth=result
+            if not self.logged_in or generation!=self._task_generation or tid!=self._auth_target681:return
+            self._auth_required681=False;self._auth_target681=None;self._auth_prompted681=False;self.reauth681_btn.hide()
+            self._poll_failures674=0;self.task_timer.setInterval(2000)
+            if self._monitor_id and self.task_active:self.task_timer.start();self.poll_task()
+            if tid!=self._monitor_id:
+                self.task_id_input.setText(tid);self.query_task()
+            self.statusBar().showMessage(('原账号已验证，正在读取原任务。' if self._readonly_monitor681!=tid else '原账号已验证；本地工具暂停自动执行，仅恢复状态监控，请核实工具结果。')+auth.get('warning',''),10000)
+            return
+        if name=='customer671_extract':
+            self.customer671_ready(result);return
+        if name=='context660_load':
+            sid,data,memories=result
+            if sid!=self.session_id:return
+            values=open_context(self,sid,data,memories)
+            if values is not None:
+                cfg,pending=values;api=self.client.api
+                def save_context():
+                    for action,value in pending:api.memory660(action,value)
+                    return api.save_context660(sid,cfg)
+                self.submit('context660_saved',save_context,'正在保存上下文设置…')
+            return
+        if name=='context660_saved':
+            self.statusBar().showMessage('上下文设置已保存，下一轮对话生效。');return
+        if name=='task_context660':open_task_context(self,result);return
+        if name in ('task_resume660','task_pause660'):
+            tid=result['task_id'];self.clarify660.clear();self._last_task_text=None
+            if name=='task_resume660':
+                self.clarify660.hide();self.clarify_submit660.hide();self.resume660_btn.hide()
+                self.task_output.render('正在恢复任务…')
+                self._monitor_id=tid;self._task_generation+=1;self.task_active=True;self._monitor_snapshot=None;self.task_timer.start();self.poll_task()
+            else:
+                self._monitor_id=None;self._task_generation+=1;self.task_active=False;self.task_timer.stop();self.task_id_input.setText(tid);self.query_task()
+            return
         if name in ('rc2_models','rc2_models_manage'):
             self.show_model_menu600(result,name=='rc2_models_manage');return
         if name=='rc2_model_selected':self.display_model600(result);return
         if name=='rc2_model_probe':QMessageBox.information(self,'模型测试',str(result.get('model',''))+'：'+('通过' if result.get('ok') else '未通过'));return
+        if name=='lake611_status':self.show_lake611(result);return
+        if name=='lake611_saved':
+            QMessageBox.information(self,'数据湖','请求已保存。后台同步与读回验证请以管理中心状态为准。');self.open_lake611();return
         if name=='rc2_admin_read':self.open_model_config600(result);return
         if name=='rc2_admin_saved':QMessageBox.information(self,'模型管理','个人模型配置已保存并生效，无需重启 Brain。');self.refresh_model600();return
         if name == 'feishu_check':
@@ -1894,11 +2415,14 @@ class Window(QMainWindow):
             return
         if name == 'features':
             self.render_features(result); return
+        if name == 'import609':
+            self.open_library();self.show_personal_library();QMessageBox.information(self,'导入成功',str(result)+' 已保存至当前账号资料库。');return
         if name == 'note_view':
             self.note_title.setText(result['title']); self.note_content.setPlainText(result['content']); return
         if name == 'export':
             QMessageBox.information(self,'数据导出',f'已保存 {result} 条 JSONL 记录。请妥善保管个人数据。'); return
         if name == 'login':
+            self._lake611_feedback_request=None
             self.logged_in = True
             self.work_pages.setCurrentIndex(0); self.task_tabs.setCurrentIndex(0)
             self.identity.setText(result['identity']['username'] + '  ·  ' + result['health']['model']); self.model_label.setText('模型 ▾')
@@ -1921,26 +2445,6 @@ class Window(QMainWindow):
                 self.render_history(history); self.send.setEnabled(True)
                 if self._pending_message is not None:
                     text=self._pending_message; self._pending_message=None; self.input.setPlainText(text); self.send_message()
-        elif name == 'stream':
-            if getattr(self,'workspace',None):self.workspace.end_stream(result)
-            self.render_timer.stop()
-            if self._messages and self._messages[-1]['role']=='assistant':
-                self._messages[-1]['content']=result.get('answer',self._messages[-1]['content'])
-                self._messages[-1]['finish_reason']=result.get('finish_reason') if result.get('history_saved') else None
-            self.render_conversation();self.update_continue605()
-            if result.get('history_saved') and self.session_id in self.recent_state.sessions:
-                self.recent_state.sessions[self.session_id]['updated_at']=stamp();self.repaint_recent()
-            if result['complete'] and getattr(self.client.api, 'is_demo', False):
-                self.detail.setText('离线演示 · 仅内存保存')
-            elif result['complete']:
-                self.detail.setText(f"已保存 · {result['usage'].get('total_tokens', '?')} Token · {result.get('latency_ms', 0)/1000:.2f}s")
-            elif result.get('history_saved'):
-                label={'length':'达到模型原生输出上限','interrupted':'生成连接中断','cancelled':'生成已中止'}.get(result.get('finish_reason'),'回答未完整结束')
-                self.detail.setText(label+' · 部分内容已保存')
-            elif result.get('finish_reason')=='length':
-                self.detail.setText('达到模型原生输出上限，未产生可保存的正文。')
-            else:
-                self.detail.setText('本轮未完整保存，请刷新历史确认。')
         elif name == 'task_submit':
             self.clear_navigation(); self.work_pages.setCurrentIndex(0); self.task_tabs.setCurrentIndex(1)
             self._task_generation+=1; self._last_task_text=None
@@ -1951,7 +2455,7 @@ class Window(QMainWindow):
             if self._pending_profile_name:self._task_profile_names[result]=self._pending_profile_name
             self._pending_profile_name=None
             self._steps_snapshot=None;self.step_list.clear();self.step_detail.clear();self.task_summary.setText('已提交 · 等待规划');self.project_tools.review_button.hide();self.project_tools.label.hide();self.workspace.task_button.hide()
-            self.advanced_panel.hide()
+            self.advanced_panel.hide();self.retry607_btn.hide()
             self.task_output.render('## 已提交任务\n任务 ID：`'+result+'`\n\n等待云端状态（不会自动重复提交）')
             self.task_timer.start();self.poll_task()
         elif name == 'task_status':
@@ -1971,9 +2475,11 @@ class Window(QMainWindow):
             if self.workspace.store:
                 try:self.workspace.store.unbind(kind,rid);self.workspace.refresh_tree()
                 except (BrainError,OSError):warning='；云端已删除，本地分组关联清理失败。'
-            if kind=='session' and self.session_id==rid:self.start_draft()
+            if kind=='session':
+                self._feedback683.pop(rid,None);self._chat_detail683.pop(rid,None);self.workspace.chat_results683.pop(rid,None)
+                if self.session_id==rid:self.start_draft()
             if kind=='task' and self.task_id==rid:
-                self.task_id=None;self._view_snapshot=None;self._last_task_text=None;self._steps_snapshot=None;self.task_id_input.clear();self.task_subject.setText('等待任务提交');self.task_summary.setText('尚未选择任务');self.task_output.clear();self.step_list.clear();self.step_detail.clear();self.project_tools.label.hide();self.project_tools.review_button.hide();self.workspace.task_button.hide()
+                self.retry607_btn.hide();self.task_id=None;self._view_snapshot=None;self._last_task_text=None;self._steps_snapshot=None;self.clarify660.clear();self.clarify660.hide();self.clarify_submit660.hide();self.pause660_btn.hide();self.resume660_btn.hide();self.task_id_input.clear();self.task_subject.setText('等待任务提交');self.task_summary.setText('尚未选择任务');self.task_output.clear();self.step_list.clear();self.step_detail.clear();self.project_tools.label.hide();self.project_tools.review_button.hide();self.workspace.task_button.hide()
                 if selected==('task',rid):self.return_chat()
             self.repaint_recent();self.statusBar().showMessage('已删除记录'+warning)
         elif name == 'task_recent':
@@ -1993,7 +2499,15 @@ class Window(QMainWindow):
 
     @Slot(str, str)
     def on_failure(self, name, message):
+        if name=='stream':self.finish_chat683(error=message);return
+        if name=='trace_export674':
+            self._trace_exporting674=False;self.trace_export674.setEnabled(True);self.statusBar().showMessage(message,10000);return
         self.set_busy(False, message)
+        if name=='task_reauth681':
+            self._auth_required681=True;self.reauth681_btn.show()
+            self.statusBar().showMessage('原账号验证未成功；监控未恢复，未重复提交。'+message,10000);return
+        if name=='task_status' and 'HTTP 401' in message and self.task_id:
+            self.mark_auth_required681(self.task_id);return
         if name in ('logout','disconnect'):
             self._leaving=False
             if self.logged_in and self.client.api and self._monitor_id:self.task_timer.start()
@@ -2001,11 +2515,6 @@ class Window(QMainWindow):
         if getattr(self,'project_tools',None):self.project_tools.failed(name)
         if name=='feishu_check' and self.project_tools.auth_failed():
             self.statusBar().showMessage('已取消飞书连接。');return
-        if name == 'stream':
-            self.render_timer.stop()
-            if self._messages and self._messages[-1]['role']=='assistant':self._messages[-1]['content']+='\n\n[生成中断或状态未确认，请刷新历史；不会自动重发。]'
-            self.render_conversation()
-            self.detail.setText('本轮状态未确认')
         if name == 'history':
             self.session_id = None; self.send.setEnabled(False)
         if name=='refresh':self._pending_message=None
@@ -2023,14 +2532,15 @@ class Window(QMainWindow):
 
     def closeEvent(self, event):
         if not self.project_tools.can_leave():event.ignore();return
-        if self.busy or self.poll_inflight:
-            self.statusBar().showMessage('当前请求尚未结束。请在返回结果后关闭。')
+        if self.busy or self.poll_inflight or self._trace_exporting674 or self._history683.pending:
+            self.statusBar().showMessage('当前请求或轨迹导出尚未结束。请在返回结果后关闭。')
             event.ignore(); return
         if self._composer_popup is not None:self._composer_popup.close()
         if self.workspace.popup is not None:self.workspace.popup.close()
         self._leaving=True;self.task_timer.stop();self.project_tools.close_gate()
         self.client.disconnect()
-        self.pool.shutdown(wait=False, cancel_futures=True);self.poll_pool.shutdown(wait=False,cancel_futures=True)
+        self.pool.shutdown(wait=False, cancel_futures=True);self.poll_pool.shutdown(wait=False,cancel_futures=True);self.trace_export_pool.shutdown(wait=False,cancel_futures=True);self.history_pool683.shutdown(wait=False,cancel_futures=True)
+        shutdown_math_renderer()
         event.accept()
 
 
@@ -2038,7 +2548,7 @@ def main():
     app = QApplication(sys.argv)
     app.setApplicationName('Tongyu Desktop')
     app.setStyle('Fusion')
-    app.setStyleSheet(STYLE)
+    app.setStyleSheet(STYLE + CHAT_STYLE)
     window = Window(); window.show()
     QTimer.singleShot(0,window.recover_window)
     return app.exec()

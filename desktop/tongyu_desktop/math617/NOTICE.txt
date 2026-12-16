@@ -1,0 +1,7 @@
+MathJax 3.2.1 (https://github.com/mathjax/MathJax-src), Apache License 2.0.
+Copyright MathJax Consortium and individual contributors as in upstream source.
+This package contains selected upstream transpiled JavaScript modules bundled with
+an offline CommonJS loader and a restricted TeX-to-SVG adapter. No external
+loading packages, HTML extension, user code execution or font downloads enabled.
+The bundle includes MathJax's normal embedded glyph path tables, not font files.
+The original license is included in MATHJAX_LICENSE.txt. See upstream for source.

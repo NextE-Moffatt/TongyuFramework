@@ -1,5 +1,6 @@
 """WorkBuddy-style group picker; UI-only authorization and result review."""
 from pathlib import Path
+import os
 import difflib
 from PySide6.QtCore import Qt, QSize, QPoint
 from PySide6.QtWidgets import (QFrame,QVBoxLayout,QHBoxLayout,QPushButton,QLineEdit,
@@ -55,14 +56,14 @@ class GroupPopup(QFrame):
 class WorkspaceUI:
     def __init__(self,owner,icon):
         self.owner=owner;self.icon=icon;self.store=None;self.group=None;self.files=[];self.edit=False;self.output_only=False
-        self.stream_context=None;self.pending_job=None;self.jobs={};self.results={};self.chat_result=None;self.current_task=None
+        self.stream_context=None;self.stream_sid683=None;self.chat_results683={};self.pending_job=None;self.jobs={};self.results={};self.chat_result=None;self.current_task=None
         self.popup=None
 
     def warn(self,message):QMessageBox.warning(self.owner,'本地工作区',str(message))
 
     def sidebar(self,layout):
-        self.tree=QTreeWidget();self.tree.setHeaderHidden(True);self.tree.setObjectName('workspaceTree');self.tree.setMaximumHeight(155);self.tree.setMinimumHeight(44);self.tree.setIndentation(15);self.tree.setRootIsDecorated(True)
-        self.tree.itemClicked.connect(self.tree_pick);self.tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu);self.tree.customContextMenuRequested.connect(self.tree_menu);layout.addWidget(self.tree)
+        self.tree=QTreeWidget();self.tree.setHeaderHidden(True);self.tree.setObjectName('workspaceTree');self.tree.setMaximumHeight(230);self.tree.setMinimumHeight(44);self.tree.setIndentation(13);self.tree.setRootIsDecorated(True);self.tree.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff);self.tree.setTextElideMode(Qt.TextElideMode.ElideRight);self.tree.header().setStretchLastSection(True)
+        self.tree.itemClicked.connect(self.tree_pick);self.tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu);self.tree.customContextMenuRequested.connect(self.tree_menu);layout.addWidget(self.tree,1)
 
     def footer(self,layout):
         self.group_button=QPushButton('选择分组  ⌄');self.group_button.setObjectName('flat');self.group_button.setIcon(self.icon('folder'));self.group_button.clicked.connect(self.open_popup);layout.addWidget(self.group_button)
@@ -87,7 +88,7 @@ class WorkspaceUI:
 
     def reset(self):
         if self.popup is not None:self.popup.close();self.popup=None
-        self.store=None;self.stream_context=None;self.pending_job=None;self.jobs.clear();self.results.clear();self.current_task=None
+        self.store=None;self.stream_context=None;self.stream_sid683=None;self.chat_results683.clear();self.pending_job=None;self.jobs.clear();self.results.clear();self.current_task=None
         self.clear_selection();self.tree.clear();self.task_button.hide()
 
     def clear_selection(self):
@@ -154,9 +155,9 @@ class WorkspaceUI:
             it.setExpanded(True)
 
     def tree_pick(self,item,column):
-        if self.owner.busy:return
         row=item.data(0,ROLE)
         if not isinstance(row,dict):return
+        if self.owner.busy and (getattr(self.owner,'_live_chat683',None) is None or row.get('kind') not in ('session','task')):return
         if row.get('kind')=='group':self.select(row['id'])
         elif row.get('kind') in ('session','task'):self.owner.open_history(row['kind'],row['id'])
 
@@ -176,14 +177,49 @@ class WorkspaceUI:
                 self.refresh_tree()
             except OSError as exc:self.warn(exc)
 
+    def attach_paths609(self,paths):
+        """Bind exact user-selected files; no directory scanning on attachment."""
+        if not self.store or self.owner.busy or not self.owner.logged_in:
+            self.warn('请先登录正式 Brain，等待当前操作结束。');return False
+        if not paths:return False
+        try:
+            chosen=[Path(p) for p in paths]
+            if len(chosen)==1 and chosen[0].is_dir():
+                group=self.store.add(chosen[0]);self.refresh_tree();self.select(group['id'])
+                return bool(self.group and self.group['id']==group['id'])
+            if len(chosen)>32 or any(not p.is_file() for p in chosen):raise BrainError('每次可附加最多32个普通文件，或单独选择一个文件夹。')
+            from .project_tools import relpath,ProjectTools
+            if self.group and all(p.resolve().is_relative_to(Path(self.group['root'])) for p in chosen):
+                group=self.group
+            else:
+                root=Path(os.path.commonpath([str(p.absolute().parent) for p in chosen]));safe_root(root)
+                group=self.store.add(root);self.refresh_tree()
+            rels=list(dict.fromkeys(relpath(relative_selection(group['root'],p)) for p in chosen))
+            ProjectTools(group,rels,False) # validate links, paths and file types before selection
+            if not self.owner.prepare_composer_job():return False
+            self.group=group;self.files=rels;self.edit=False;self.output_only=False;self.update();self.owner.return_chat()
+            self.owner.statusBar().showMessage(f'已添加 {len(rels)} 个文件 · 发送任务时才授权读取。')
+            self.owner.detail.setText('已添加：'+', '.join(Path(x).name for x in rels[:4])+('…' if len(rels)>4 else ''))
+            self.owner.input.setFocus();return True
+        except (BrainError,OSError,ValueError) as exc:self.warn(exc);return False
+
+    def attach_files609(self):
+        if not self.store or self.owner.busy or not self.owner.logged_in:
+            self.warn('请先登录正式 Brain 并等待当前操作结束。');return False
+        pattern=' '.join('*'+s for s in sorted(READ_SUFFIXES))
+        paths,_=QFileDialog.getOpenFileNames(self.owner,'添加到当前任务（按需读取，不直接保存到资料库）',self.group['root'] if self.group else str(Path.home()),'文档和代码 ('+pattern+')')
+        return self.attach_paths609(paths) if paths else False
+
     def choose_files(self):
         if not self.group:return False
         pattern=' '.join('*'+s for s in sorted(READ_SUFFIXES))
         paths,_=QFileDialog.getOpenFileNames(self.owner,'选择本次需要分析的文件（仅工作区内）',self.group['root'],'支持的文档 ('+pattern+')')
         if not paths:return False
         try:
-            if len(paths)>MAX_FILES:raise BrainError('每次最多选择 8 个文件。')
-            self.files=[relative_selection(self.group['root'],p) for p in paths];self.output_only=False;self.update();return True
+            if len(paths)>32:raise BrainError('每次最多选择 32 个文件。')
+            from .project_tools import ProjectTools,relpath
+            rels=list(dict.fromkeys(relpath(relative_selection(self.group['root'],p)) for p in paths));ProjectTools(self.group,rels,False)
+            self.files=rels;self.output_only=False;self.update();self.owner.statusBar().showMessage(f'已选择 {len(rels)} 个文件');return True
         except (BrainError,OSError) as exc:self.warn(exc);return False
 
     def file_scope_menu(self):
@@ -261,14 +297,18 @@ class WorkspaceUI:
         if self.store:
             g=self.store.group_for('session',sid)
             if g:self.group=g;self.update()
+        self.chat_result=self.chat_results683.get(sid);self.chat_button.setVisible(bool(self.chat_result))
 
     def begin_stream(self,ctx,sid):
-        self.stream_context=ctx;self.chat_result=None;self.chat_button.hide();self.bind(ctx,'session',sid)
+        self.stream_context=ctx;self.stream_sid683=sid;self.chat_results683.pop(sid,None);self.chat_result=None;self.chat_button.hide();self.bind(ctx,'session',sid)
 
     def end_stream(self,result):
-        ctx=self.stream_context;self.stream_context=None
-        if ctx and result.get('complete') and result.get('answer'):
-            self.chat_result=(ctx,result['answer']);self.chat_button.show()
+        ctx=self.stream_context;sid=self.stream_sid683;self.stream_context=None;self.stream_sid683=None
+        if ctx and sid and result.get('complete') and result.get('answer'):
+            self.chat_results683[sid]=(ctx,result['answer'])
+            while len(self.chat_results683)>12:self.chat_results683.pop(next(iter(self.chat_results683)))
+        if self.owner.session_id==sid:
+            self.chat_result=self.chat_results683.get(sid);self.chat_button.setVisible(bool(self.chat_result))
 
     def begin_job(self,ctx):self.pending_job=ctx;self.task_button.hide()
     def job_created(self,tid):
@@ -282,11 +322,13 @@ class WorkspaceUI:
         if task['status']=='succeeded' and task.get('result') and tid in self.jobs:
             self.results[tid]=(self.jobs.pop(tid),str(task['result']))
             while len(self.results)>12:self.results.pop(next(iter(self.results)))
-        elif task['status'] in ('failed','cancelled','interrupted'):self.jobs.pop(tid,None)
+        elif task['status'] in ('failed','cancelled','interrupted','incomplete'):self.jobs.pop(tid,None)
         if visible:self.task_button.setVisible(tid in self.results and task['status']=='succeeded')
 
     def failed(self,name):
-        if name=='stream':self.stream_context=None;self.chat_result=None;self.chat_button.hide()
+        if name=='stream':
+            sid=self.stream_sid683;self.stream_context=None;self.stream_sid683=None
+            if self.owner.session_id==sid:self.chat_result=None;self.chat_button.hide()
         if name=='task_submit':self.pending_job=None;self.task_button.hide()
 
     def review(self,record):

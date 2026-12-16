@@ -85,6 +85,17 @@ class DesktopClient:
                 pass
         return {'identity': identity, 'health': health, 'items': items, 'warning': warning}
 
+    def reauthenticate(self, password, expected_account_id):
+        if not self.api or getattr(self.api,'is_demo',False):
+            raise BrainError('请先连接原 Brain 账号。')
+        identity=self.api.reauthenticate(password,expected_account_id)
+        warning=''
+        if self.remember and self.scope:
+            try:Vault().write(self.scope,'token',self.api.token)
+            except Exception:
+                warning='本次登录有效，但无法更新 Windows 凭据；下次启动可能需要手动登录。'
+        return {'identity':identity,'warning':warning}
+
     def logout(self):
         if getattr(self.api, 'is_demo', False):
             self.disconnect()

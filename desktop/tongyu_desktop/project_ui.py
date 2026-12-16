@@ -4,11 +4,12 @@ serial worker; GUI actions only authorize, select and review. No remote writes.
 import difflib
 from pathlib import Path
 from PySide6.QtCore import Qt,QTimer
-from PySide6.QtWidgets import (QDialog,QVBoxLayout,QHBoxLayout,QLabel,QPlainTextEdit,
+from PySide6.QtWidgets import (QLineEdit,QDialog,QVBoxLayout,QHBoxLayout,QLabel,QPlainTextEdit,
     QListWidget,QPushButton,QMessageBox,QComboBox,QScrollArea,QWidget,QGridLayout,QFrame,QInputDialog)
 from .api import BrainError
 from .project_client import ClientRun
 from .project_tools import ProjectTools
+from . import fileops609 as fs609
 from .feishu_cli import Feishu
 from .feishu_capabilities import OPERATIONS,WRITE_TOOLS
 from .feishu_approval import ApprovalGate
@@ -30,12 +31,22 @@ class ProjectUI:
         self.pending_identity=None;self.label=None;self.review_button=None;self.connector_button=None
         self.chip_box=None;self.chip_label=None;self.progress={}
         self.bound_feishu=None;self.auth_status=None;self.auth_for_task=False;self.connection_state="idle"
+        self.joint_button609=None
         self.gate=None;self.approval_dialog=None;self.approval_request=None
         self.approval_timer=QTimer(owner);self.approval_timer.setInterval(180);self.approval_timer.timeout.connect(self.poll_approval);self.approval_timer.start()
     def footer(self,layout):
-        # The selected connector is displayed with the other composer chips.
-        # Keep the footer signature for compatibility with the workspace layout.
-        pass
+        self.joint_button609=QPushButton('本地+联网');self.joint_button609.setObjectName('chip');self.joint_button609.setCheckable(True)
+        self.joint_button609.setToolTip('开启联网研究；文件按需添加，不要求选择目录。')
+        self.joint_button609.clicked.connect(self.toggle_joint609);layout.addWidget(self.joint_button609)
+
+    def joint_requested609(self):return bool(self.joint_button609 and self.joint_button609.isChecked())
+    def set_joint609(self,value):
+        if self.joint_button609:self.joint_button609.setChecked(bool(value))
+    def clear_joint609(self):self.set_joint609(False)
+    def toggle_joint609(self,checked=False):
+        if checked:self.enable_joint609()
+    def enable_joint609(self):
+        self.set_joint609(True);self.owner.statusBar().showMessage('已开启本地+联网研究；可直接对话，也可按需添加文件。')
 
     def composer_chip(self,layout):
         self.chip_box,self.chip_label,_=self.owner.make_context_chip(self.clear_connector,'移除本次飞书连接器')
@@ -53,7 +64,7 @@ class ProjectUI:
         self.label=QLabel('');self.label.setWordWrap(True);self.label.hide();layout.addWidget(self.label)
         self.review_button=QPushButton('审核并应用工作区修改');self.review_button.setObjectName('primary');self.review_button.clicked.connect(self.review);self.review_button.hide();layout.addWidget(self.review_button)
     def reset(self):
-        self.close_gate()
+        self.close_gate();self.clear_joint609()
         self.run=None;self.completed.clear();self.progress.clear();self.feishu=None;self.pending_identity=None
         self.bound_feishu=None;self.connection_state="idle";self.auth_for_task=False
         if self.auth_status:self.auth_status.request_cancel()
@@ -203,10 +214,16 @@ class ProjectUI:
         if w.task_active or w.poll_inflight or (self.run is not None and self.run.tid):QMessageBox.information(w,'工作区','请先完成或取消现有协作任务。');return True
         group=ws.group if ws.group and not ws.output_only else None
         files=list(ws.files) if group else [];edit=bool(group and ws.edit)
+        research_ids={'public-606-chemical-industry','public-606-customer-discovery','public-606-chemical-team','public-606-customer-team'}
+        petro=options.get('employee_id') in research_ids or options.get('team_id') in research_ids
+        joint=bool(group and (petro or self.joint_requested609()))
+        options=dict(options)
+        if petro:edit=False
         details=[]
+        if joint:details.append('联网研究：由模型按任务自主生成公开检索词；仅使用获准公开检索的信息，不发送私人资料正文或凭据。'+('\n石化联合研究为只读。' if petro else ''))
         if group:details.append('目录：'+group['root']+'\n范围：'+ ('仅选定 '+str(len(files))+' 个文件' if files else '允许按需遍历该目录及子目录（跳过排除项）')+'\n权限：'+('多轮暂存修改；最终逐文件审核写入' if edit else '仅分析'))
         if self.feishu:details.append('飞书：'+self.feishu['name']+' · 已授权的协同数据读取')
-        details.append('这是独立协作任务，不会自动继承普通对话历史。\n模型按需读取，文件名、片段和飞书返回内容会传给 SCNet Brain/Qwen，可能进入任务上下文及最终结果。请勿授权含密钥或无关敏感资料的目录/资源。\n最多 80 次工具调用，不能执行 shell，不会自动修改磁盘。')
+        details.append('这是独立协作任务，不会自动继承普通对话历史。\n模型按需读取，文件名、片段和飞书返回内容会传给 SCNet Brain/Qwen，可能进入任务上下文及最终结果。请勿授权含密钥或无关敏感资料的目录/资源。\n最多 80 次工具调用，不能执行 shell，不会自动修改磁盘。文件和 Office 操作会进入本地逐项审核；删除/移动/覆盖原文件时保留恢复副本。')
         if QMessageBox.question(w,'授权智能体工具', '\n\n'.join(details),YES|NO,NO)!=YES:return True
         self.close_gate()
         if self.feishu and QMessageBox.question(w,'飞书写入权限','是否允许本任务提出飞书写入请求（创建、修改、发送消息、文件传输等）？每次真实写入前仍要单独确认。选否则只读。',YES|NO,NO)==YES:self.gate=ApprovalGate()
@@ -229,44 +246,51 @@ class ProjectUI:
     def task_update(self,task,visible=True):
         tid=task['task_id'];run=self.run
         if run and run.tid==tid:
-            self.progress[tid]=f'Agent Harness · 本地调用 {run.tools.calls} 次 · 已读取 {len(run.tools.successful_reads)} 个文件 · 暂存 {len(run.tools.stages)} 个修改 · 最近：{run.tools.last or "等待规划"}'
+            self.progress[tid]=f'Agent Harness · 本地调用 {run.tools.calls} 次 · 已读取 {len(run.tools.successful_reads)} 个文件 · 暂存 {len(run.tools.stages)+len(run.tools.operations)} 个修改 · 最近：{run.tools.last or "等待规划"}'
             if task['status'] not in ACTIVE:
-                if task['status']=='succeeded' and run.tools.stages:
+                if task['status']=='succeeded' and (run.tools.stages or run.tools.operations):
                     self.completed[tid]=run.tools
                     while len(self.completed)>8:self.completed.pop(next(iter(self.completed)))
                 self.close_gate();self.run=None
         if visible:
             self.label.setText(self.progress.get(tid,''));self.label.setVisible(tid in self.progress)
-            self.review_button.setVisible(bool(tid in self.completed and self.completed[tid].stages and task['status']=='succeeded'))
+            self.review_button.setVisible(bool(tid in self.completed and (self.completed[tid].stages or self.completed[tid].operations) and task['status']=='succeeded'))
         while len(self.progress)>40:self.progress.pop(next(iter(self.progress)))
 
     def failed(self,name):
         if name=='task_submit':self.close_gate();self.run=None
     def review(self):
         w=self.owner;tools=self.completed.get(w.task_id)
-        if w.busy or w.poll_inflight or not w.logged_in or not tools or not tools.stages:return
+        if w.busy or w.poll_inflight or not w.logged_in or not tools or not (tools.stages or tools.operations):return
         group=w.workspace.store.get(tools.group['id']) if w.workspace.store else None
         try:
             if not group or safe_root(group['root'])!=tools.root:raise BrainError('工作区已变化，不能应用。')
         except (BrainError,OSError) as exc:QMessageBox.warning(w,'审核',str(exc));return
         d=QDialog(w);d.setWindowTitle('工作区 · 多轮修改审核');geo=w.screen().availableGeometry();d.resize(min(900,geo.width()-80),min(650,geo.height()-80));layout=QVBoxLayout(d)
-        title=QLabel('修改已暂存在本地内存，尚未写入。逐文件检查差异并确认；关闭客户端会丢失未应用的暂存。');title.setWordWrap(True);layout.addWidget(title)
+        title=QLabel('所有修改及文件操作均已暂存，尚未执行。逐项确认；删除、移动及 Office 覆盖前会备份，空目录删除不递归。关闭客户端会丢失未应用的暂存。');title.setWordWrap(True);layout.addWidget(title)
         combo=QComboBox();layout.addWidget(combo);preview=QPlainTextEdit();preview.setReadOnly(True);layout.addWidget(preview,1)
         row=QHBoxLayout();apply=QPushButton('确认应用此文件');apply.setObjectName('primary');close=QPushButton('关闭');row.addWidget(apply);row.addStretch();row.addWidget(close);layout.addLayout(row)
         def refresh(*_):
-            stage=tools.stages.get(combo.currentData());apply.setEnabled(stage is not None)
+            key=combo.currentData()
+            if key in tools.operations:
+                op=tools.operations[key];apply.setEnabled(True);preview.setPlainText(op.preview);return
+            stage=tools.stages.get(key);apply.setEnabled(stage is not None)
             if not stage:preview.clear();return
             old=stage.original.text if stage.original else ''
             preview.setPlainText(''.join(difflib.unified_diff(old.splitlines(True),stage.text.splitlines(True),fromfile='原文件',tofile=stage.path))+'\n\n===== 完整新内容 =====\n'+stage.text)
         def repopulate():
             combo.clear()
             for rel,stage in tools.stages.items():combo.addItem(('修改 · ' if stage.original else '新建 · ')+rel,rel)
+            for ident,op in tools.operations.items():combo.addItem({'copy':'复制','move':'移动/重命名','delete':'删除','mkdir':'创建目录','rmdir':'删除空目录','office_edit':'Office 修改','office_create':'Office 新建'}[op.kind]+' · '+str(op.source or op.dest),ident)
             refresh()
         def commit():
             rel=combo.currentData()
-            if not rel or QMessageBox.question(d,'确认写入',str(tools.root/rel)+'\n确认写入预览内容？已有文件将备份并检查原始哈希。',YES|NO,NO)!=YES:return
+            if not rel:return
+            op=tools.operations.get(rel);description=op.preview if op else str(tools.root/rel)
+            if QMessageBox.question(d,'确认本地操作',description+'\n确认执行？已有文件将核对原始哈希；删除、移动及覆盖会备份。',YES|NO,NO)!=YES:return
             try:
-                backup=tools.apply(rel,w.workspace.store.directory/'backups');QMessageBox.information(d,'已写入',rel+ ('\n备份：'+str(backup) if backup else '\n新文件已创建'));repopulate()
+                backup=fs609.apply(tools,rel,w.workspace.store.directory/'backups') if op else tools.apply(rel,w.workspace.store.directory/'backups')
+                QMessageBox.information(d,'操作完成',(op.source or op.dest if op else rel)+('\n备份：'+str(backup) if backup else ''));repopulate()
             except (BrainError,OSError) as exc:QMessageBox.warning(d,'未应用',str(exc))
         combo.currentIndexChanged.connect(refresh);apply.clicked.connect(commit);close.clicked.connect(d.accept);repopulate();d.exec()
-        self.review_button.setVisible(bool(tools.stages))
+        self.review_button.setVisible(bool(tools.stages or tools.operations))
