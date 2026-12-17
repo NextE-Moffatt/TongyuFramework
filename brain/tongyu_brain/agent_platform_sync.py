@@ -1,5 +1,6 @@
 """Account-scoped external calls with durable invocation and delivery queues."""
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, contextmanager
 from datetime import datetime, timezone
 import hashlib
@@ -10,6 +11,7 @@ from pathlib import Path
 import re
 import sqlite3
 import time
+import threading
 import uuid
 
 from fastapi import HTTPException, Query
@@ -44,7 +46,7 @@ def load_config(root):
         raise ValueError('External-agent configuration must be a private regular file')
     value = json.loads(path.read_text())
     keys = {'enabled', 'agent_origin', 'catalog_key', 'lake_origin', 'lake_agent_token', 'lake_query_key', 'accounts'}
-    if set(value) != keys or type(value['enabled']) is not bool:
+    if set(value) not in (keys, keys | {'default_account_policy'}) or type(value['enabled']) is not bool:
         raise ValueError('Invalid external-agent configuration')
     value['agent_origin'] = origin(value['agent_origin'])
     value['lake_origin'] = origin(value['lake_origin'])
@@ -56,10 +58,18 @@ def load_config(root):
     if not re.fullmatch(r'(?:dlk_|fk_)[A-Za-z0-9_-]{8,512}', value['lake_query_key']):
         raise ValueError('A read-only lake query key is required')
     accounts = value['accounts']
-    if not isinstance(accounts, dict) or len(accounts) != 1:
-        raise ValueError('This deployment must explicitly select one account')
+    if not isinstance(accounts, dict):
+        raise ValueError('Account policies must be a mapping')
     for aid, policy in accounts.items():
-        if not HEX.fullmatch(aid) or set(policy) != {'prefix', 'agents'}:
+        if not isinstance(aid, str) or not HEX.fullmatch(aid):
+            raise ValueError('Invalid account policy')
+    policies = list(accounts.values())
+    if 'default_account_policy' in value:
+        policies.append(value['default_account_policy'])
+    if not policies:
+        raise ValueError('Select accounts or configure the policy for all accounts')
+    for policy in policies:
+        if not isinstance(policy, dict) or set(policy) != {'prefix', 'agents'}:
             raise ValueError('Invalid account policy')
         if not re.fullmatch(r'tongyu_[a-z][a-z0-9_]{0,40}', policy['prefix']):
             raise ValueError('An account-specific target prefix is required')
@@ -69,9 +79,29 @@ def load_config(root):
     return value
 
 
+def policy_for(cfg, aid):
+    if not isinstance(aid, str) or not HEX.fullmatch(aid):
+        return None
+    return cfg['accounts'].get(aid, cfg.get('default_account_policy'))
+
+
+def account_coverage(registry, cfg=None):
+    """Operator-only inventory; callers authenticate through AccountRouter."""
+    cfg = load_config(registry.root) if cfg is None else cfg
+    result = []
+    for account in registry.list():
+        aid = account['account_id']
+        policy = policy_for(cfg, aid) if cfg and cfg['enabled'] else None
+        result.append({'account_id': aid, 'username': account['username'],
+                       'enabled': policy is not None,
+                       'target': 'silver.' + policy['prefix'] + '_agent_calls_v1' if policy else None,
+                       'agents': policy['agents'] if policy else []})
+    return result
+
+
 def account_config(root, aid):
     cfg = load_config(root)
-    return cfg if cfg and cfg['enabled'] and aid in cfg['accounts'] else None
+    return cfg if cfg and cfg['enabled'] and policy_for(cfg, aid) else None
 
 
 class CallStore:
@@ -229,23 +259,36 @@ class ExternalAgentEngine:
         self.agent_factory = agent_factory or (lambda cfg: AgentPlatformClient(cfg['agent_origin'], cfg['catalog_key']))
         self.lake_factory = lake_factory or LakeTransport
         self.recovered = set()
+        self.ingest_lock = threading.Lock()
 
     def run_once(self):
         cfg = load_config(self.registry.root)
         if not cfg or not cfg['enabled']:
             return
-        for aid, policy in cfg['accounts'].items():
+        accounts = [(a['account_id'], policy_for(cfg, a['account_id'])) for a in self.registry.list()]
+        accounts = [(aid, policy) for aid, policy in accounts if policy]
+        if not accounts:
+            return
+        # One slow account must not prevent the other accounts from being called.
+        with ThreadPoolExecutor(max_workers=min(4, len(accounts))) as pool:
+            futures = [pool.submit(self.process_account, cfg, aid, policy) for aid, policy in accounts]
+            for future in futures:
+                future.result()
+
+    def process_account(self, cfg, aid, policy):
+        try:
             path = self.registry.db_path(aid)
             if not self.registry.get(aid) or not path.is_file():
-                continue
+                return
             store = CallStore(path, aid)
             if aid not in self.recovered:
                 store.recover_invoking()
                 self.recovered.add(aid)
             row = store.claim()
             if row:
-                agent = self.agent_factory(cfg)
+                agent = None
                 try:
+                    agent = self.agent_factory(cfg)
                     if row['agent_id'] not in policy['agents']:
                         raise ValueError('Deployment is no longer enabled')
                     record = agent.invoke(aid, row['agent_id'], row['message'], row['session_id'], purpose='operational_usage')
@@ -255,7 +298,8 @@ class ExternalAgentEngine:
                     store.complete(row, failure_record(aid, row, state, type(error).__name__), state)
                     LOG.warning('external agent call stored: outcome=%s error_type=%s', state, type(error).__name__)
                 finally:
-                    agent.close()
+                    if agent is not None:
+                        agent.close()
             lake = self.lake_factory(cfg)
             try:
                 target = 'silver.' + policy['prefix'] + '_agent_calls_v1'
@@ -264,7 +308,10 @@ class ExternalAgentEngine:
                     try:
                         event = json.loads(pending['event_payload'])
                         if state == 'pending':
-                            lake.ingest(target, event)
+                            # Shared default targets use a single sink request at
+                            # a time; retries still reuse the frozen event ID.
+                            with self.ingest_lock:
+                                lake.ingest(target, event)
                             store.delivery(pending['request_id'], 'accepted')
                             state = 'accepted'
                         check = lake.readback(target, event)
@@ -278,6 +325,8 @@ class ExternalAgentEngine:
                         store.delivery(pending['request_id'], state, type(error).__name__)
             finally:
                 lake.close()
+        except Exception as error:
+            LOG.warning('external agent account deferred: account_id=%s error_type=%s', aid, type(error).__name__)
 
     async def run(self):
         while True:
@@ -321,7 +370,7 @@ def install(app, db, auth):
         cfg, _ = context()
         client = AgentPlatformClient(cfg['agent_origin'], cfg['catalog_key'])
         try:
-            items = await asyncio.to_thread(client.agents, cfg['accounts'][db.account_id]['agents'])
+            items = await asyncio.to_thread(client.agents, policy_for(cfg, db.account_id)['agents'])
             return {'items': items}
         except (httpx.HTTPError, ValueError, KeyError):
             raise HTTPException(503, 'Agent catalog temporarily unavailable') from None
@@ -335,7 +384,7 @@ def install(app, db, auth):
             aid = str(uuid.UUID(request.agent_id))
         except ValueError:
             raise HTTPException(422, 'Invalid agent deployment ID') from None
-        if aid not in cfg['accounts'][db.account_id]['agents']:
+        if aid not in policy_for(cfg, db.account_id)['agents']:
             raise HTTPException(403, 'This deployment is not enabled')
         if not request.message.strip():
             raise HTTPException(422, 'A nonempty message is required')
@@ -350,6 +399,14 @@ def install(app, db, auth):
     def calls(limit: int = Query(20, ge=1, le=100)):
         _, store = context()
         return {'items': [public_call(row) for row in store.recent(limit)]}
+
+    @app.get('/api/agent-platform/status', dependencies=auth)
+    def status():
+        cfg, _ = context()
+        policy = policy_for(cfg, db.account_id)
+        return {'account_id': db.account_id, 'enabled': True,
+                'target': 'silver.' + policy['prefix'] + '_agent_calls_v1',
+                'agents': policy['agents']}
 
     @app.get('/api/agent-platform/calls/{request_id}', dependencies=auth)
     def call(request_id: str):

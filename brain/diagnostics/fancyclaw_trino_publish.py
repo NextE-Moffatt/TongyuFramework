@@ -178,13 +178,30 @@ def check_staging(client, bundle, plan):
     expected = json.loads((Path(bundle) / 'staging-request.json').read_text())['events']
     names = ('event_id', 'event_time', 'account_id', 'batch_id', 'dataset_table',
              'record_key', 'record_kind', 'record_payload')
-    actual = client.query('SELECT ' + ','.join(names) + ' FROM iceberg.' + plan['staging'] +
-                          ' WHERE batch_id=' + literal(plan['batch_id']) + ' LIMIT 5000')
+    select = 'SELECT ' + ','.join(names) + ' FROM iceberg.' + plan['staging']
+    where = ' WHERE batch_id=' + literal(plan['batch_id'])
+    if len(expected) < 5000:
+        actual = client.query(select + where + ' LIMIT 5000')
+    else:
+        actual, previous = [], ''
+        while True:
+            page = client.query(select + where + ' AND event_id>' + literal(previous) +
+                                ' ORDER BY event_id LIMIT 1000')
+            if not page:
+                break
+            ids = [row['event_id'] for row in page]
+            if (len(page) > 1000 or ids != sorted(set(ids)) or ids[0] <= previous or
+                    len(actual) + len(page) > plan['stage_rows']):
+                raise RuntimeError('Staging pagination is inconsistent; no tables written')
+            actual.extend(page)
+            previous = ids[-1]
+            if len(page) < 1000:
+                break
 
     def signature(row):
         return dumps([row[k] for k in names if k != 'event_time'])
 
-    if (len(expected) >= 5000 or len(actual) != plan['stage_rows'] or
+    if (len(actual) != plan['stage_rows'] or
             len({r['event_id'] for r in actual}) != plan['stage_rows'] or
             Counter(map(signature, actual)) != Counter(map(signature, expected))):
         raise RuntimeError('Staging does not exactly match the frozen account snapshot; no tables written')

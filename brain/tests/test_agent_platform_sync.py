@@ -12,7 +12,7 @@ import httpx
 
 from tongyu_brain.accounts import AccountRegistry
 from tongyu_brain.agent_platform_sync import (CONFIG_NAME, CallStore, ExternalAgentEngine,
-                                               LakeTransport, load_config, now)
+                                               LakeTransport, account_coverage, load_config, now, policy_for)
 from tongyu_brain.db import Database
 from tongyu_brain.gateway import create_gateway
 from tongyu_brain.main import create_app
@@ -60,10 +60,12 @@ class FakeAgent:
 class FakeLake:
     def __init__(self):
         self.events = []
+        self.targets = []
         self.lose_first_response = False
         self.mismatch = False
 
     def ingest(self, target, event):
+        self.targets.append(target)
         self.events.append(copy.deepcopy(event))
         if self.lose_first_response and len(self.events) == 1:
             raise httpx.ReadTimeout('response lost after lake accepted the event')
@@ -170,6 +172,60 @@ class QueueTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             load_config(self.root)
 
+    def enable_all(self):
+        cfg = config(self.account)
+        cfg['default_account_policy'] = {'prefix': 'tongyu_accounts', 'agents': [AGENT]}
+        (self.root / CONFIG_NAME).write_text(json.dumps(cfg))
+        return cfg
+
+    def test_all_account_policy_preserves_override_and_discovers_new_accounts(self):
+        cfg = self.enable_all()
+        other = self.registry.create('bob', PASSWORD)['account_id']
+        self.assertEqual(policy_for(cfg, self.account)['prefix'], 'tongyu_fixture')
+        self.assertEqual(policy_for(cfg, other)['prefix'], 'tongyu_accounts')
+        self.assertIsNone(policy_for(cfg, '../invalid'))
+        self.assertTrue(all(row['enabled'] for row in account_coverage(self.registry)))
+        path = self.registry.db_path(other)
+        Database(path, account_id=other).init()
+        self.store.enqueue(RID, AGENT, 'alice message')
+        bob = CallStore(path, other)
+        bob.enqueue(RID, AGENT, 'bob message')
+        engine = self.engine()
+        engine.run_once()
+        self.assertEqual(self.store.get(RID)['delivery_state'], 'verified')
+        self.assertEqual(bob.get(RID)['delivery_state'], 'verified')
+        self.assertEqual(set(self.lake.targets), {'silver.tongyu_fixture_agent_calls_v1', 'silver.tongyu_accounts_agent_calls_v1'})
+        self.assertEqual({e['account_id'] for e in self.lake.events}, {self.account, other})
+        fresh = self.registry.create('carol', PASSWORD)['account_id']
+        Database(self.registry.db_path(fresh), account_id=fresh).init()
+        carol = CallStore(self.registry.db_path(fresh), fresh)
+        carol.enqueue(RID, AGENT, 'carol message')
+        engine.run_once()
+        self.assertEqual(carol.get(RID)['delivery_state'], 'verified')
+        self.assertEqual(len(self.agent.calls), 3)
+
+    def test_one_broken_account_does_not_stop_other_accounts(self):
+        self.enable_all()
+        other = self.registry.create('bob', PASSWORD)['account_id']
+        Database(self.registry.db_path(other), account_id=other).init()
+        bob = CallStore(self.registry.db_path(other), other)
+        bob.enqueue(RID, AGENT, 'bob message')
+        self.store.path.write_bytes(b'not a database')
+        self.engine().run_once()
+        self.assertEqual(bob.get(RID)['delivery_state'], 'verified')
+        self.assertEqual(len(self.agent.calls), 1)
+
+    def test_multiple_explicit_accounts_and_invalid_default_configuration(self):
+        cfg = config(self.account)
+        cfg['accounts']['b' * 32] = {'prefix': 'tongyu_bob', 'agents': [AGENT]}
+        path = self.root / CONFIG_NAME
+        path.write_text(json.dumps(cfg))
+        self.assertEqual(len(load_config(self.root)['accounts']), 2)
+        cfg['default_account_policy'] = {'prefix': 'unsafe;sql', 'agents': [AGENT]}
+        path.write_text(json.dumps(cfg))
+        with self.assertRaises(ValueError):
+            load_config(self.root)
+
 
 class LakeTransportTests(unittest.TestCase):
     def test_ingest_and_query_credentials_are_separate_and_readback_checks_account(self):
@@ -198,6 +254,47 @@ class LakeTransportTests(unittest.TestCase):
 
 
 class RouteTests(unittest.TestCase):
+    def test_all_existing_and_future_accounts_can_use_their_own_routes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / 'accounts'
+            registry = AccountRegistry(root)
+            registry.init()
+            alice = registry.create('alice', PASSWORD)['account_id']
+            registry.create('bob', PASSWORD)
+            save_config(root, alice)
+            cfg = config(alice)
+            cfg['default_account_policy'] = {'prefix': 'tongyu_accounts', 'agents': [AGENT]}
+            path = root / CONFIG_NAME
+            path.write_text(json.dumps(cfg))
+            saved = path.read_bytes()
+
+            async def idle(engine):
+                await asyncio.Future()
+
+            with patch.object(ExternalAgentEngine, 'run', idle), patch('tongyu_brain.agent_platform_sync.AgentPlatformClient.agents', return_value=[{'id': AGENT, 'name': 'chat'}]):
+                with TestClient(create_gateway(create_app, root, FakeQwen())) as client:
+                    def login(name):
+                        response = client.post('/api/auth/login', json={'username': name, 'password': PASSWORD})
+                        self.assertEqual(response.status_code, 200)
+                        return {'Authorization': 'Bearer ' + response.json()['access_token']}
+
+                    own, other = login('alice'), login('bob')
+                    body = {'request_id': RID, 'agent_id': AGENT, 'message': 'alice private message'}
+                    a = client.post('/api/agent-platform/calls', headers=own, json=body).json()
+                    self.assertEqual(client.get('/api/agent-platform/calls/' + RID, headers=other).status_code, 404)
+                    b = client.post('/api/agent-platform/calls', headers=other, json={**body, 'message': 'bob private message'}).json()
+                    self.assertNotEqual(a['session_id'], b['session_id'])
+                    self.assertNotIn('alice private message', client.get('/api/agent-platform/calls', headers=other).text)
+                    for headers in (own, other):
+                        self.assertEqual(client.get('/api/agent-platform/agents', headers=headers).status_code, 200)
+                        self.assertTrue(client.get('/api/agent-platform/status', headers=headers).json()['enabled'])
+                        self.assertEqual(client.post('/api/agent-platform/calls', headers=headers, json={**body, 'account_id': 'other'}).status_code, 422)
+                    self.assertEqual(client.post('/api/auth/register', json={'username': 'carol', 'password': PASSWORD}).status_code, 201)
+                    future = login('carol')
+                    self.assertTrue(client.get('/api/agent-platform/status', headers=future).json()['enabled'])
+                    self.assertEqual(client.post('/api/agent-platform/calls', headers=future, json=body).status_code, 202)
+                    self.assertEqual(path.read_bytes(), saved)
+
     def test_existing_account_authentication_and_account_policy_protect_all_routes(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / 'accounts'

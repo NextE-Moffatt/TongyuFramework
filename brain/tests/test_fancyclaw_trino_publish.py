@@ -11,7 +11,7 @@ import unittest
 import httpx
 
 from diagnostics.fancyclaw_trino_publish import (TrinoClient, TrinoQueryError,
-                                                publish_trino, trino_plan)
+                                                check_staging, publish_trino, trino_plan)
 from tongyu_brain.fancyclaw_export import SCHEMA_FILE, write_bundle
 import test_fancyclaw_export as fixtures
 
@@ -141,6 +141,30 @@ class TrinoPublicationTests(unittest.TestCase):
     def publish(self):
         with redirect_stdout(io.StringIO()):
             return publish_trino(self.client, self.bundle, self.plan)
+
+    def test_large_staging_is_read_in_ordered_pages_and_late_corruption_is_rejected(self):
+        template = self.client.staging[0]
+        events = [{**template, 'event_id': f'{i:064x}'} for i in range(6001)]
+        request = json.loads((self.bundle / 'staging-request.json').read_text())
+        request['events'] = events
+        (self.bundle / 'staging-request.json').write_text(json.dumps(request))
+        self.plan['stage_rows'] = len(events)
+        calls = []
+        class Pages:
+            corrupt = False
+            def query(self, sql):
+                calls.append(sql)
+                previous = re.search("AND event_id>'([^']*)'", sql)[1]
+                rows = copy.deepcopy([e for e in events if e['event_id'] > previous][:1000])
+                if self.corrupt and rows and rows[-1]['event_id'] == events[-1]['event_id']:
+                    rows[-1]['record_payload'] = '{}'
+                return rows
+        client = Pages()
+        self.assertEqual(check_staging(client, self.bundle, self.plan)['rows'], 6001)
+        self.assertEqual(len(calls), 7)
+        client.corrupt = True
+        with self.assertRaisesRegex(RuntimeError, 'Staging does not exactly match'):
+            check_staging(client, self.bundle, self.plan)
 
     def test_seven_tables_are_verified_and_repeat_publication_performs_no_writes(self):
         first = self.publish()
