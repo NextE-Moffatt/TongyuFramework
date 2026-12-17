@@ -30,6 +30,8 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;margin:10px 0}.trac
 <button id="call-button">调用智能体</button></form></section>
 <section class="card"><h2>调用结果</h2><div id="status" role="status" aria-live="polite">尚未发起调用</div>
 <pre id="answer"></pre><pre class="trace" id="trace"></pre></section>
+<section class="card"><h2>规范数据同步</h2><div id="fancy-status" role="status" aria-live="polite">正在读取同步状态</div>
+<div id="fancy-time" class="muted"></div><div class="muted">后台定期同步新增数据，以上为最近一批的状态。</div></section>
 <section class="card"><h2>最近调用</h2><div id="recent" class="muted">暂无记录</div></section>
 </div>
 </main>
@@ -66,12 +68,19 @@ function renderCall(call){
  $('trace').textContent='调用编号：'+call.request_id+'\n会话：'+call.session_id+(call.event_id?'\n入湖记录：'+call.event_id:'')+(record?'\n追踪：'+record.trace_id:'');
  $('call-button').disabled=['queued','invoking'].includes(call.invocation_state);
 }
+function renderFancy(value){
+ const states={waiting:'已开通，等待首次同步',publishing:'正在更新七张规范表',verified:'最近一批规范数据已同步并核验',retrying:'同步暂未完成，后台将自动重试',disabled:'未启用规范数据自动同步'};
+ $('fancy-status').textContent=states[value.state]||'等待同步';
+ if(value.worker_state==='retrying'||value.worker_stale)$('fancy-status').textContent='后台同步等待恢复，上次成功结果仍可查询';
+ $('fancy-time').textContent=value.verified_at?'最近成功核验：'+new Date(value.verified_at).toLocaleString():'';
+}
 async function refresh(){
  if(!token)return;
  const refreshingToken=token;
  try{
-  const calls=await api('/api/agent-platform/calls');
+  const [calls,fancy]=await Promise.all([api('/api/agent-platform/calls'),api('/api/fancyclaw/status')]);
   if(token!==refreshingToken)return;
+  renderFancy(fancy);
   const list=$('recent');list.replaceChildren();
   if(!calls.items.length)list.textContent='暂无记录';
   for(const call of calls.items){const b=document.createElement('button');b.className='recent';b.textContent=call.message.slice(0,60)+' · '+(inv[call.invocation_state]||call.invocation_state)+' · '+(delivery[call.delivery_state]||call.delivery_state);b.onclick=()=>renderCall(call);list.append(b);}
@@ -85,7 +94,7 @@ $('login-form').onsubmit=async event=>{
   const auth=await api('/api/auth/login',{username:$('username').value.trim(),password:$('password').value});
   const nextToken=auth.token||auth.access_token;
   if(typeof nextToken!=='string'||!nextToken||typeof auth.account_id!=='string')throw new Error('登录响应异常，请稍后重试');
-  if(lastAccount&&lastAccount!==auth.account_id){current=null;pending=null;$('message').value='';$('status').textContent='尚未发起调用';$('answer').textContent='';$('trace').textContent='';$('recent').replaceChildren();}
+  if(lastAccount&&lastAccount!==auth.account_id){current=null;pending=null;$('message').value='';$('status').textContent='尚未发起调用';$('answer').textContent='';$('trace').textContent='';$('recent').replaceChildren();$('fancy-status').textContent='正在读取同步状态';$('fancy-time').textContent='';}
   token=nextToken;lastAccount=auth.account_id;
   const catalog=await api('/api/agent-platform/agents');$('agent').replaceChildren();
   for(const agent of catalog.items){const option=document.createElement('option');option.value=agent.id;option.textContent=agent.name;$('agent').append(option);}

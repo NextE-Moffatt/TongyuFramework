@@ -23,6 +23,37 @@ QUERIES = {
 }
 
 
+def read_account_records(source, account_id, include_external=False):
+    """Read one consistent account snapshot without initializing its database."""
+    records, absent = [], []
+    with closing(sqlite3.connect(Path(source).resolve().as_uri() + '?mode=ro', uri=True)) as c:
+        c.row_factory = sqlite3.Row
+        c.execute('PRAGMA query_only=ON')
+        c.execute('BEGIN')
+        tables = {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        for kind, (table, sql) in QUERIES.items():
+            if table not in tables:
+                absent.append(table)
+                continue
+            for row in c.execute(sql):
+                item = dict(row)
+                for key in ('plan', 'deps', 'details'):
+                    if item.get(key) is not None:
+                        item[key] = json.loads(item[key])
+                records.append(redact({'schema_version': 1, 'account_id': account_id,
+                                       'record_type': kind, 'data': item}))
+        if include_external and 'external_agent_calls' in tables:
+            for row in c.execute('SELECT request_id,created_at,record_payload FROM external_agent_calls '
+                                 'WHERE record_payload IS NOT NULL ORDER BY created_at,request_id'):
+                invocation = json.loads(row['record_payload'])
+                if invocation.get('account_id') != account_id:
+                    raise ValueError('External invocation belongs to a different account')
+                records.append(redact({'schema_version': 1, 'account_id': account_id,
+                    'record_type': 'agent_invocation', 'data': {'request_id': row['request_id'],
+                    'created_at': row['created_at'], 'invocation': invocation}}))
+    return records, absent
+
+
 def export_accounts(accounts_root, output):
     registry = AccountRegistry(accounts_root)
     # Read the registry without creating it or invoking startup migrations.
@@ -41,26 +72,13 @@ def export_accounts(accounts_root, output):
         if source.is_file():
             path = output / (aid + '.jsonl')
             digest, counts = hashlib.sha256(), Counter()
-            with closing(sqlite3.connect(source.resolve().as_uri() + '?mode=ro', uri=True)) as c:
-                c.row_factory = sqlite3.Row
-                c.execute('PRAGMA query_only=ON')
-                c.execute('BEGIN')
-                tables = {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-                with os.fdopen(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), 'wb') as f:
-                    for kind, (table, sql) in QUERIES.items():
-                        if table not in tables:
-                            entry['absent_tables'].append(table)
-                            continue
-                        for row in c.execute(sql):
-                            item = dict(row)
-                            for key in ('plan', 'deps', 'details'):
-                                if item.get(key) is not None:
-                                    item[key] = json.loads(item[key])
-                            record = redact({'schema_version': 1, 'account_id': aid, 'record_type': kind, 'data': item})
-                            raw = (json.dumps(record, ensure_ascii=False, separators=(',', ':'), allow_nan=False) + '\n').encode()
-                            f.write(raw)
-                            digest.update(raw)
-                            counts[kind] += 1
+            records, entry['absent_tables'] = read_account_records(source, aid)
+            with os.fdopen(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), 'wb') as f:
+                for record in records:
+                    raw = (json.dumps(record, ensure_ascii=False, separators=(',', ':'), allow_nan=False) + '\n').encode()
+                    f.write(raw)
+                    digest.update(raw)
+                    counts[record['record_type']] += 1
             entry.update(file=path.name, sha256=digest.hexdigest(), bytes=path.stat().st_size,
                          records=sum(counts.values()), record_types=dict(counts))
         entry['snapshot_finished_at'] = datetime.now(timezone.utc).isoformat()
