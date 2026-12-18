@@ -31,12 +31,34 @@ def read_account_records(source, account_id, include_external=False):
         c.execute('PRAGMA query_only=ON')
         c.execute('BEGIN')
         tables = {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        # Newer Brain releases classify workspace/connector tasks as private.
+        # Respect that classification in the independent normative publisher too.
+        private_tasks, private_sessions, private_requests = set(), set(), set()
+        if 'tasks' in tables:
+            private_tasks.update(r[0] for r in c.execute(
+                "SELECT id FROM tasks WHERE instruction LIKE '[PRIVATE_WORKSPACE]%'"))
+        if 'traces' in tables:
+            for row in c.execute('SELECT task_id,session_id,request_id,kind,details FROM traces'):
+                details = json.loads(row['details'])
+                if not isinstance(details, dict):
+                    details = {}
+                scoped_tool = row['kind'] == 'harness.started' or row['kind'].startswith(('harness.tool.', 'tool.'))
+                if row['task_id'] and (scoped_tool or details.get('library_query') or details.get('lake_plain') is False):
+                    private_tasks.add(row['task_id'])
+                if row['kind'] == 'chat.started' and details.get('lake_plain') is False:
+                    if row['session_id']:
+                        private_sessions.add(row['session_id'])
+                    if row['request_id']:
+                        private_requests.add(row['request_id'])
         for kind, (table, sql) in QUERIES.items():
             if table not in tables:
                 absent.append(table)
                 continue
             for row in c.execute(sql):
                 item = dict(row)
+                if ((item.get('id') if kind == 'task' else item.get('task_id')) in private_tasks or
+                        item.get('session_id') in private_sessions or item.get('request_id') in private_requests):
+                    continue
                 for key in ('plan', 'deps', 'details'):
                     if item.get(key) is not None:
                         item[key] = json.loads(item[key])

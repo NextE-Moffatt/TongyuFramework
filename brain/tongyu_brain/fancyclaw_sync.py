@@ -108,7 +108,15 @@ def build_snapshot(account_id, records, previous=None):
     previous = previous or {}
     source_hash = sha(dumps(records))
     policy = LIVE_POLICY + ':' + sha(dumps(SCHEMAS))
-    batch = sha(account_id + ':' + policy + ':' + source_hash)
+    # A -> B -> A needs a new staging namespace: the partitions replaced on
+    # returning to A can differ from those staged during the first A batch.
+    if previous.get('source_hash') == source_hash and previous.get('policy') == policy:
+        batch = previous['batch_id']
+    else:
+        identity = account_id + ':' + policy + ':' + source_hash
+        if previous.get('batch_id'):
+            identity += ':after:' + previous['batch_id']
+        batch = sha(identity)
     if records:
         tables, report, _, lineage = convert(records, 'sha256:' + source_hash)
     else:

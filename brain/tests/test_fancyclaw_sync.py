@@ -106,6 +106,24 @@ class ConversionTests(unittest.TestCase):
         self.assertEqual(second['changed_days']['ops.ds_feedback_cases_v1'], ['2026-12-15'])
         self.assertIn('2026-12-11', second['changed_days']['gold.ds_train_samples_v1'] + second['changed_days']['gold.ds_test_samples_v1'])
 
+    def test_reverted_source_has_new_staging_batch_and_unchanged_retry_keeps_it(self):
+        records = self.fixture()
+        first = build_snapshot(self.account, records)
+        added = fixtures.trace(99, 'model.failed', '2026-12-12T00:00:00Z',
+                               status='failed', details={'error_type': 'fixture'})
+        second = build_snapshot(self.account, records + [{**added, 'account_id': self.account}], first)
+        reverted = build_snapshot(self.account, records, second)
+        self.assertEqual(reverted['source_hash'], first['source_hash'])
+        self.assertNotEqual(reverted['batch_id'], first['batch_id'])
+        self.assertEqual(reverted['changed_days']['ops.ds_run_facts_v1'], ['2026-12-12'])
+        # Reversion only clears the added date; stale initial rows must not be
+        # mistaken for this empty staging delta before the partition merge.
+        self.assertEqual(staging_events(reverted), [])
+        self.assertTrue(staging_events(first))
+        unchanged = build_snapshot(self.account, records, reverted)
+        self.assertEqual(unchanged['batch_id'], reverted['batch_id'])
+        self.assertFalse(any(unchanged['changed_days'].values()))
+
     def test_removed_source_row_is_removed_without_full_table_delete(self):
         first = build_snapshot(self.account, self.fixture())
         records = [r for r in self.fixture() if not (r['record_type'] == 'interaction_turn' and r['data']['request_id'] == 'request-2')]
@@ -304,6 +322,23 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(sum(r['record_type'] == 'agent_invocation' for r in records), 1)
         self.worker.run_once()
         self.assertEqual(len(self.sink.batches[0]['rows']['ops.ds_run_facts_v1']), 1)
+
+    def test_workspace_and_private_chat_content_is_excluded_from_live_publication(self):
+        aid, db = self.account('alice')
+        private = db.create_task('[PRIVATE_WORKSPACE] customer workbook')
+        other = db.create_task('plain public task')
+        db.record('harness.started', 'ok', task_id=private, details={'workspace': True})
+        sid = db.create_session('private')
+        db.save_turn(sid, 'private-request', 'private input', 'private answer', {})
+        db.record('chat.started', 'ok', session_id=sid, request_id='private-request', details={'lake_plain': False})
+        self.add_turn(db, 'public-request')
+        records, _ = read_account_records(db.path, aid, include_external=True)
+        payload = dumps(records)
+        self.assertNotIn('customer workbook', payload)
+        self.assertNotIn('private input', payload)
+        self.assertNotIn('private answer', payload)
+        self.assertIn(other, payload)
+        self.assertIn('public-request', payload)
 
     def test_authenticated_status_is_scoped_to_the_callers_account(self):
         alice, _ = self.account('alice')
